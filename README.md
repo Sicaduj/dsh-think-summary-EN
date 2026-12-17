@@ -77,6 +77,7 @@ The page edits the live plugin configuration through DSH's shared configuration 
 - enable/disable summaries
 - maximum input characters, maximum output tokens, maximum summary characters, and minimum input characters
 - per-window summary request count, rate window length, and paused retry interval
+- simultaneous browser request and model call limits
 - per-call timeout
 - per-session and per-process call ceilings
 - summary typography: font family, font size, font weight, font style, line height, and text color
@@ -113,6 +114,8 @@ Use the Settings page above, or override values directly in your profile's `cord
     rateLimit: 60                     # browser requests allowed per rate window
     rateWindowMs: 600000              # sliding window length (10 minutes)
     rateRetryMs: 60000                # paused-row retry interval (1 minute)
+    maxConcurrentRequests: 3          # simultaneous browser summary requests
+    maxConcurrentCalls: 2             # simultaneous model calls
     summaryFontFamily: ''             # empty inherits the UI font; or e.g. 'Georgia, serif'
     summaryFontSize: 13               # summary text size in pixels (9-48)
     summaryFontWeight: '400'          # 300, 400, 500, 600, 700, or 800
@@ -133,6 +136,8 @@ Use the Settings page above, or override values directly in your profile's `cord
 | `rateLimit` | `60` | Yes (1–10000) | Browser summary requests allowed per sliding rate window. |
 | `rateWindowMs` | `600000` | Yes (1000–3600000) | Length of the client-side sliding rate window in milliseconds. |
 | `rateRetryMs` | `60000` | Yes (1000–600000) | Wait before a rate-limited row retries, in milliseconds. |
+| `maxConcurrentRequests` | `3` | Yes (1–64) | Maximum summary requests the browser may have in flight; extra requests wait in order. |
+| `maxConcurrentCalls` | `2` | Yes (1–64) | Maximum summary calls the host may send to the configured model at once; extra calls wait in order. |
 | `maxCallsPerSession` / `maxCallsTotal` | `300` / `600` | Yes (0–10000 / 0–100000) | Hard cost ceilings; 0 disables calls. |
 | `summaryFontFamily` | `''` (inherit) | Yes (max 200 chars) | CSS `font-family` for the Thinking summary text. Empty inherits the UI font. |
 | `summaryFontSize` | `13` | Yes (9–48) | Summary text size in pixels. |
@@ -204,13 +209,19 @@ automatically once the window slides. Host-side `skipped` answers (budget exhaus
 disabled) suppress retries for ten minutes, so scrolling a row in and out does not re-hit the
 endpoint.
 
+Separately, the **Concurrency** settings cap how many summary requests can be in flight at once.
+The browser defaults to 3 (`maxConcurrentRequests`) and the host defaults to 2 model calls
+(`maxConcurrentCalls`). Additional requests or model calls wait in order, deduplicated by
+content hash, and both limits can be changed live in Settings.
+
 ## Privacy and security
 
 - Reasoning text is sent **only** to the provider you configure — by default the same official
   DeepSeek API provider that serves the conversation.
 - Summaries are cached locally at `~/.dsh/storages/think-summary-en/cache.json`.
 - The HTTP endpoint (`/dsh-think-summary/*`) accepts loopback connections only, caps request
-  bodies at 512 KB, requires `POST` for summarizing, and runs at most two model calls at a time.
+  bodies at 512 KB, requires `POST` for summarizing, and runs at most `maxConcurrentCalls`
+  model calls at a time (default two).
 - No telemetry, no analytics, and no network calls other than the model request.
 
 ## Compatibility

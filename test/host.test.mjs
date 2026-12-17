@@ -85,6 +85,15 @@ function createApp({ config = {}, response, seedCache, llm: providedLlm, calls: 
   };
 }
 
+/** Poll a synchronous predicate until it holds or the timeout expires. */
+async function waitFor(predicate, timeoutMs = 2000) {
+  const started = Date.now();
+  while (!predicate()) {
+    if (Date.now() - started > timeoutMs) throw new Error('Timed out waiting for condition');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+}
+
 /** Invoke the handler with a fake request and capture the response. */
 async function request(handler, { method = 'POST', path = '/dsh-think-summary/summarize', body, address = '127.0.0.1' } = {}) {
   const payload = body === undefined ? '' : typeof body === 'string' ? body : JSON.stringify(body);
@@ -146,6 +155,8 @@ test('uses the official DeepSeek Flash defaults and an English progress prompt',
     assert.equal(statusResponse.json.rateLimit, 60);
     assert.equal(statusResponse.json.rateWindowMs, 600000);
     assert.equal(statusResponse.json.rateRetryMs, 60000);
+    assert.equal(statusResponse.json.maxConcurrentRequests, 3);
+    assert.equal(statusResponse.json.maxConcurrentCalls, 2);
   } finally {
     app.cleanup();
   }
@@ -162,6 +173,8 @@ test('bundle configuration declares the English plugin, DeepSeek Flash route, an
   assert.match(patch, /rateLimit:\s*60/);
   assert.match(patch, /rateWindowMs:\s*600000/);
   assert.match(patch, /rateRetryMs:\s*60000/);
+  assert.match(patch, /maxConcurrentRequests:\s*3/);
+  assert.match(patch, /maxConcurrentCalls:\s*2/);
   assert.match(patch, /summaryFontFamily:\s*''/);
   assert.match(patch, /summaryFontSize:\s*13/);
   assert.match(patch, /summaryFontWeight:\s*'400'/);
@@ -192,6 +205,8 @@ test('Config schema exposes the defaults as volatile fields and rejects invalid 
   assert.equal(parsed.rateLimit.get(), 60);
   assert.equal(parsed.rateWindowMs.get(), 600000);
   assert.equal(parsed.rateRetryMs.get(), 60000);
+  assert.equal(parsed.maxConcurrentRequests.get(), 3);
+  assert.equal(parsed.maxConcurrentCalls.get(), 2);
   assert.equal(parsed.summaryFontFamily.get(), '');
   assert.equal(parsed.summaryFontSize.get(), 13);
   assert.equal(parsed.summaryFontWeight.get(), '400');
@@ -209,6 +224,10 @@ test('Config schema exposes the defaults as volatile fields and rejects invalid 
   assert.throws(() => Config({ rateLimit: 0 }), /rateLimit/);
   assert.throws(() => Config({ rateWindowMs: 500 }), /rateWindowMs/);
   assert.throws(() => Config({ rateRetryMs: 5000000 }), /rateRetryMs/);
+  assert.throws(() => Config({ maxConcurrentRequests: 0 }), /maxConcurrentRequests/);
+  assert.throws(() => Config({ maxConcurrentRequests: 65 }), /maxConcurrentRequests/);
+  assert.throws(() => Config({ maxConcurrentCalls: 0 }), /maxConcurrentCalls/);
+  assert.throws(() => Config({ maxConcurrentCalls: 65 }), /maxConcurrentCalls/);
   assert.throws(() => Config({ summaryFontFamily: 'x'.repeat(201) }), /summaryFontFamily/);
   assert.throws(() => Config({ summaryFontSize: 8 }), /summaryFontSize/);
   assert.throws(() => Config({ summaryFontSize: 49 }), /summaryFontSize/);
@@ -224,6 +243,8 @@ test('Config schema exposes the defaults as volatile fields and rejects invalid 
   assert.equal(Config({ rateLimit: 120 }).rateLimit.get(), 120);
   assert.equal(Config({ rateWindowMs: 300000 }).rateWindowMs.get(), 300000);
   assert.equal(Config({ rateRetryMs: 30000 }).rateRetryMs.get(), 30000);
+  assert.equal(Config({ maxConcurrentRequests: 6 }).maxConcurrentRequests.get(), 6);
+  assert.equal(Config({ maxConcurrentCalls: 4 }).maxConcurrentCalls.get(), 4);
   const styled = Config({
     summaryFontFamily: 'Georgia, serif',
     summaryFontSize: 18,
@@ -288,6 +309,49 @@ test('volatile config changes take effect live without reapplying the plugin', a
     state.enabled = false;
     const disabled = await request(app.handler, { body: { sessionId: 'live', text: longText } });
     assert.equal(disabled.json.skipped, 'disabled');
+  } finally {
+    app.cleanup();
+  }
+});
+
+test('maxConcurrentCalls gates simultaneous model calls, reads live changes, and drains queued calls', async () => {
+  const state = { maxConcurrentCalls: 2 };
+  const live = { maxConcurrentCalls: { get: () => state.maxConcurrentCalls } };
+  const gates = [];
+  let active = 0;
+  let peak = 0;
+  const response = async function* response() {
+    active += 1;
+    peak = Math.max(peak, active);
+    await new Promise((resolve) => gates.push(resolve));
+    active -= 1;
+    yield { type: 'text-delta', text: 'I checked the concurrent calls. I will drain the queue next.' };
+    yield { type: 'finish', reason: { kind: 'stop' } };
+  };
+  const app = createApp({ config: live, response });
+  try {
+    const text = (index) => `Reasoning step ${index}: I inspected the queue and verified that each distinct trace reaches the model only when a slot is free.`;
+    const pending = [1, 2, 3, 4].map((index) => request(app.handler, {
+      body: { sessionId: `s${index}`, text: text(index) },
+    }));
+    await waitFor(() => gates.length === 2);
+    assert.equal(app.calls.llm, 2);
+    assert.equal(peak, 2);
+
+    // Raising the live limit opens two new model slots as the running call settles.
+    state.maxConcurrentCalls = 3;
+    gates.shift()();
+    await waitFor(() => gates.length === 3);
+    assert.equal(peak, 3);
+
+    while (gates.length > 0) {
+      gates.shift()();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    const results = await Promise.all(pending);
+    assert.equal(results.every((result) => result.status === 200), true);
+    assert.equal(app.calls.llm, 4);
+    assert.equal(peak, 3);
   } finally {
     app.cleanup();
   }

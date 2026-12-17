@@ -76,6 +76,12 @@ window.__ModuleLoader__.load({
     const FONT_WEIGHTS = new Set(['300', '400', '500', '600', '700', '800']);
     const FONT_STYLES = new Set(['normal', 'italic']);
     const appearanceSettings = { ...APPEARANCE_DEFAULTS };
+    const appearanceListeners = new Set();
+    function notifyAppearanceListeners() {
+      for (const listener of [...appearanceListeners]) {
+        try { listener(); } catch { /* A broken row must not block other rows. */ }
+      }
+    }
     function applyAppearanceSettings() {
       const root = typeof document !== 'undefined' && document !== null ? document.documentElement : null;
       const style = root !== null && root !== undefined ? root.style : null;
@@ -110,11 +116,13 @@ window.__ModuleLoader__.load({
       appearanceSettings.summaryLineHeight = boundedInt(source.summaryLineHeight, APPEARANCE_DEFAULTS.summaryLineHeight, 12, 72);
       appearanceSettings.summaryColor = HEX_COLOR.test(color) ? color : '';
       applyAppearanceSettings();
+      notifyAppearanceListeners();
     }
     /** After the host explicitly skips a step (budget/disabled), do not retry it for this long. */
     const SUPPRESS_TTL = 10 * 60 * 1000;
-    /** Maximum simultaneous requests. */
-    const MAX_PARALLEL = 3;
+    /** Default maximum simultaneous browser requests. */
+    const DEFAULT_MAX_CONCURRENT_REQUESTS = 3;
+    const concurrencySettings = { maxConcurrentRequests: DEFAULT_MAX_CONCURRENT_REQUESTS };
     /** Tooltips for the "Summary paused" state. */
     const PAUSED_HINTS = {
       'rate-limited': 'Requests are too frequent; this resumes automatically when the rate window slides.',
@@ -205,6 +213,22 @@ window.__ModuleLoader__.load({
         min: 1000,
         max: 600000,
       },
+      maxConcurrentRequests: {
+        kind: 'number',
+        label: 'Simultaneous browser requests',
+        hint: 'Maximum summary requests the browser may have in flight at once; extra requests wait in order. Default: 3.',
+        default: '3',
+        min: 1,
+        max: 64,
+      },
+      maxConcurrentCalls: {
+        kind: 'number',
+        label: 'Simultaneous model calls',
+        hint: 'Maximum summary calls the host may send to the configured model at once; extra calls wait in order. Default: 2.',
+        default: '2',
+        min: 1,
+        max: 64,
+      },
       timeoutMs: {
         kind: 'number',
         label: 'Timeout (ms)',
@@ -293,6 +317,7 @@ window.__ModuleLoader__.load({
       { title: 'Input and output', fields: ['maxInputChars', 'maxOutputTokens', 'minChars', 'maxProgressChars'] },
       { title: 'Costs and reliability', fields: ['timeoutMs', 'maxCallsPerSession', 'maxCallsTotal'] },
       { title: 'Rate limiting', fields: ['rateLimit', 'rateWindowMs', 'rateRetryMs'] },
+      { title: 'Concurrency', fields: ['maxConcurrentRequests', 'maxConcurrentCalls'] },
     ];
 
     /* ------------------------------------------------------------------ *
@@ -397,6 +422,25 @@ window.__ModuleLoader__.load({
       return true;
     }
 
+    /** Apply live browser concurrency settings and start queued requests if a slot opened. */
+    function syncConcurrencySettings(value) {
+      const source = value !== null && typeof value === 'object' ? value : {};
+      concurrencySettings.maxConcurrentRequests = boundedInt(
+        source.maxConcurrentRequests,
+        DEFAULT_MAX_CONCURRENT_REQUESTS,
+        1,
+        64,
+      );
+      drainWaiters();
+    }
+
+    function drainWaiters() {
+      while (active < concurrencySettings.maxConcurrentRequests && waiters.length > 0) {
+        const next = waiters.shift();
+        next();
+      }
+    }
+
     /** Concurrency gate: excess requests wait so the host is not flooded. */
     function schedule(task) {
       return new Promise((resolve, reject) => {
@@ -404,12 +448,11 @@ window.__ModuleLoader__.load({
           active += 1;
           task().then(resolve, reject).finally(() => {
             active -= 1;
-            const next = waiters.shift();
-            if (next !== undefined) next();
+            drainWaiters();
           });
         };
-        if (active < MAX_PARALLEL) run();
-        else waiters.push(run);
+        waiters.push(run);
+        drainWaiters();
       });
     }
 
@@ -592,6 +635,30 @@ window.__ModuleLoader__.load({
     /* ------------------------------------------------------------------ *
      * Thinking row
      * ------------------------------------------------------------------ */
+    /** Inline appearance shared with the settings preview; avoids relying on root CSS variables. */
+    function summaryAppearanceStyle() {
+      const style = {
+        fontSize: `${appearanceSettings.summaryFontSize}px`,
+        fontWeight: appearanceSettings.summaryFontWeight,
+        fontStyle: appearanceSettings.summaryFontStyle,
+        lineHeight: `${appearanceSettings.summaryLineHeight}px`,
+      };
+      if (appearanceSettings.summaryFontFamily !== '') style.fontFamily = appearanceSettings.summaryFontFamily;
+      if (appearanceSettings.summaryColor !== '') style.color = appearanceSettings.summaryColor;
+      return style;
+    }
+
+    /** Re-render a mounted row when saved appearance settings change. */
+    function useSummaryAppearanceStyle() {
+      const [, setVersion] = React.useState(0);
+      React.useEffect(() => {
+        const listener = () => setVersion((value) => value + 1);
+        appearanceListeners.add(listener);
+        return () => appearanceListeners.delete(listener);
+      }, []);
+      return summaryAppearanceStyle();
+    }
+
     function RawReasoning(props) {
       const { text, running, t } = props;
       const labels = React.useMemo(() => {
@@ -607,6 +674,7 @@ window.__ModuleLoader__.load({
       const [state, setState] = React.useState({ status: 'idle', bullets: null });
       /** When paused by the rate limiter, retry later; otherwise pause would last until remount. */
       const [attempt, setAttempt] = React.useState(0);
+      const summaryStyle = useSummaryAppearanceStyle();
 
       React.useEffect(() => {
         if (LOCAL_DISABLED) return undefined;
@@ -667,10 +735,10 @@ window.__ModuleLoader__.load({
       const body = expanded
         ? h('div', { className: 'ts-raw' }, h(RawReasoning, { text, running, t }))
         : state.status === 'ok'
-          ? h('div', { className: 'ts-lines ts-summary' }, state.bullets.map((line, index) => h('div', { key: index, className: 'ts-line' }, line)))
+          ? h('div', { className: 'ts-lines ts-summary', style: summaryStyle }, state.bullets.map((line, index) => h('div', { key: index, className: 'ts-line' }, line)))
           : state.status === 'loading'
             ? h('div', { className: 'ts-pending' }, preview === '' ? 'Summarizing this step…' : preview)
-            : h('div', { className: 'ts-preview ts-summary' }, preview);
+            : h('div', { className: 'ts-preview ts-summary', style: summaryStyle }, preview);
 
       return h('div', { className: 'ts-root', 'data-think-summary': '' },
         h('button', {
@@ -1303,6 +1371,7 @@ window.__ModuleLoader__.load({
             try {
               const snapshot = configForm.getSnapshot();
               if (snapshot !== null && snapshot !== undefined && snapshot.status === 'ready') {
+                syncConcurrencySettings(snapshot.value);
                 syncRateSettings(snapshot.value);
                 syncAppearanceSettings(snapshot.value);
               }

@@ -19,6 +19,9 @@
         rateLimit: 60
         rateWindowMs: 600000
         rateRetryMs: 60000
+        # Concurrency gates for browser requests and host model calls.
+        maxConcurrentRequests: 3
+        maxConcurrentCalls: 2
         # Typography for the Thinking summary text only; empty family inherits the UI font.
         summaryFontFamily: ''
         summaryFontSize: 13
