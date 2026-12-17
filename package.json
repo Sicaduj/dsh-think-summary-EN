@@ -1,7 +1,7 @@
 {
   "name": "dsh-think-summary-en",
-  "version": "0.4.0",
-  "description": "English thinking summaries for DeepSeek Harness: condense each English reasoning step into 1-2 progress sentences inline, keeping the full chain one click away.",
+  "version": "0.5.0",
+  "description": "English thinking summaries for DeepSeek Harness with editable Settings and official DeepSeek Flash defaults.",
   "author": "DeepSeek Harness community contributors; English conversion by Sicaduj",
   "license": "MIT",
   "repository": {
@@ -53,7 +53,8 @@
       "platform": "web",
       "immediately": true,
       "inject": [
-        "@deepseek-ai/dsh-client-ui-chat"
+        "@deepseek-ai/dsh-client-ui-chat",
+        "@deepseek-ai/dsh-client-ui-settings"
       ],
       "external": [
         "@deepseek-ai/dsh-client-ui-primitives"
@@ -70,5 +71,8 @@
   "scripts": {
     "test": "node --test test/*.test.mjs",
     "check": "node --check index.js && node --check client.js"
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "^3.20.1"
   }
 }

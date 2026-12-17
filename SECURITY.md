@@ -44,6 +44,12 @@ reasoning, and images from the node payload and never injects remote content. Ma
 rendered by Harness's own `MarkdownText` component, so its sanitisation applies unchanged.
 An error boundary degrades a failing render to plain text.
 
+### 4. Settings writes
+
+The Settings form uses Harness's own `configForms` service and Host config editor. Edits are
+validated by the exported `Config` schema and written to the active profile's
+`cordis.patch.yml`; the plugin adds no settings-related HTTP endpoint and stores no secrets.
+
 ## Supported versions
 
 Only the latest published version is supported. Harness versions outside the range declared

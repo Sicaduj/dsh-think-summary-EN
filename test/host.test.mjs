@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { apply } from '../index.js';
+import { apply, Config } from '../index.js';
 
 const REASONING_PREFIX = 'Reasoning trace:\n\n';
 
@@ -157,7 +157,83 @@ test('bundle configuration declares the English plugin, DeepSeek Flash route, an
 
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   assert.equal(pkg.name, 'dsh-think-summary-en');
+  assert.equal(pkg.version, '0.5.0');
   assert.match(pkg.repository.url, /Sicaduj\/dsh-think-summary-EN/);
+  assert.equal(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-settings'), true);
+  assert.equal(typeof pkg.dependencies['@deepseek-ai/schemastery'], 'string');
+});
+
+test('Config schema exposes the defaults as volatile fields and rejects invalid values', () => {
+  const parsed = Config({});
+  assert.equal(parsed.enabled.get(), true);
+  assert.equal(parsed.provider.get(), 'deepseek-official');
+  assert.equal(parsed.model.get(), 'deepseek-flash');
+  assert.equal(parsed.maxInputChars.get(), 12000);
+  assert.equal(parsed.maxOutputTokens.get(), 2000);
+  assert.equal(parsed.timeoutMs.get(), 25000);
+  assert.equal(parsed.maxCallsPerSession.get(), 300);
+  assert.equal(parsed.maxCallsTotal.get(), 600);
+  assert.equal(parsed.minChars.get(), 160);
+  // cacheFile stays a plain boot-time value and is not an editable volatile field.
+  assert.equal(parsed.cacheFile, '');
+  assert.throws(() => Config({ maxInputChars: 5 }), /maxInputChars/);
+  assert.throws(() => Config({ timeoutMs: 10 }), /timeoutMs/);
+  assert.throws(() => Config({ provider: '' }), /provider/);
+  assert.throws(() => Config({ minChars: 100 }), /minChars/);
+  assert.equal(Config({ minChars: 300 }).minChars.get(), 300);
+  const custom = Config({ provider: 'custom-route', model: 'custom-model', maxInputChars: 8000 });
+  assert.equal(custom.provider.get(), 'custom-route');
+  assert.equal(custom.model.get(), 'custom-model');
+  assert.equal(custom.maxInputChars.get(), 8000);
+});
+
+test('volatile config changes take effect live without reapplying the plugin', async () => {
+  const state = {
+    enabled: true,
+    provider: 'deepseek-official',
+    model: 'deepseek-flash',
+    maxInputChars: 300,
+    maxOutputTokens: 1000,
+    timeoutMs: 25000,
+    maxCallsPerSession: 300,
+    maxCallsTotal: 600,
+    minChars: 10,
+  };
+  const live = {};
+  for (const key of Object.keys(state)) live[key] = { get: () => state[key] };
+  const app = createApp({
+    config: live,
+    response: 'I checked the live settings. I will save the updated values next.',
+  });
+  try {
+    const initial = await request(app.handler, { method: 'GET', path: '/dsh-think-summary/status' });
+    assert.equal(initial.json.provider, 'deepseek-official');
+    assert.equal(initial.json.maxInputChars, 300);
+
+    state.provider = 'custom-route';
+    state.model = 'custom-model';
+    state.maxInputChars = 500;
+    state.maxOutputTokens = 1500;
+    const updated = await request(app.handler, { method: 'GET', path: '/dsh-think-summary/status' });
+    assert.equal(updated.json.provider, 'custom-route');
+    assert.equal(updated.json.model, 'custom-model');
+    assert.equal(updated.json.maxInputChars, 500);
+
+    const longText = 'Live configuration changes must affect the next summary call immediately. '.repeat(20);
+    const summary = await request(app.handler, { body: { sessionId: 'live', text: longText } });
+    assert.equal(summary.status, 200);
+    assert.equal(app.calls.bases.at(-1).provider, 'custom-route');
+    assert.equal(app.calls.bases.at(-1).model, 'custom-model');
+    assert.equal(app.calls.bases.at(-1).maxTokens, 1500);
+    const sent = app.calls.requests.at(-1).messages[0].content[0].text.slice(REASONING_PREFIX.length);
+    assert.equal(sent.length, 500);
+
+    state.enabled = false;
+    const disabled = await request(app.handler, { body: { sessionId: 'live', text: longText } });
+    assert.equal(disabled.json.skipped, 'disabled');
+  } finally {
+    app.cleanup();
+  }
 });
 
 test('an English answer is trimmed to two sentences and keeps decimals and abbreviations intact', async () => {

@@ -4,6 +4,36 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-17
+
+### Added
+
+- Editable **Think Summary** Settings page in the DSH Settings sidebar, with an icon, live
+  validation, Save changes, Discard, read-only, loading, and unavailable states.
+- Editable provider, model, enabled switch, input/output limits, timeout, and call ceilings.
+  The page also appears as the **Configure** form on the Plugins page for the bundle row.
+- Exported Schemastery `Config` schema with volatile runtime fields, using
+  `@deepseek-ai/schemastery` as a runtime dependency so DSH's settings service can expose the
+  form and validate writes.
+- Client plugin now injects `configForms` and declares `@deepseek-ai/dsh-client-ui-settings`
+  in `dsh.client.inject`.
+
+### Changed
+
+- Host runtime preferences are read live from Cordis volatile config, so saved Settings edits
+  apply immediately without restarting the plugin.
+- Staged settings edits capture the base revision and baseline when editing begins. If another
+  editor saves first, Save fails with conflict guidance and keeps the draft instead of
+  reverting the concurrent change. The editable `minChars` range starts at 160, matching the
+  client-side minimum, and rows skipped as too short explain the threshold in their tooltip.
+- `cacheFile` remains a boot-time configuration field and is intentionally not shown in the
+  live Settings form.
+- Added host tests for Config defaults/validation and live volatile updates, plus client tests
+  for settings registration, save/discard/error/read-only/unavailable behavior.
+- CI now installs dependencies with `npm ci` before running checks.
+
+[0.5.0]: https://github.com/Sicaduj/dsh-think-summary-EN/releases/tag/v0.5.0
+
 ## [0.4.0] - 2026-12-17
 
 English conversion of [Drifter-yh/dsh-think-summary](https://github.com/Drifter-yh/dsh-think-summary)

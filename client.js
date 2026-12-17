@@ -62,7 +62,89 @@ window.__ModuleLoader__.load({
       budget: 'This session has reached its summary call limit.',
       'budget-total': 'This process has reached its total summary call limit.',
       disabled: 'Summaries are disabled in the host configuration.',
+      'too-short': 'This step is shorter than the configured minimum input length.',
     };
+
+    /** Host profile entry id and settings section id. */
+    const SETTINGS_ID = 'think-summary-en';
+
+    /** Editable settings fields mirrored by the host Config schema. */
+    const SETTINGS_FIELDS = {
+      enabled: {
+        kind: 'boolean',
+        label: 'Enable summaries',
+        hint: 'Generate a short progress summary for each settled reasoning step. When off, the Thinking row falls back to a raw preview.',
+        default: true,
+      },
+      provider: {
+        kind: 'text',
+        label: 'Provider',
+        hint: 'Registered LLM route used for summaries. Default: deepseek-official (the official DeepSeek API).',
+        default: 'deepseek-official',
+        placeholder: 'deepseek-official',
+      },
+      model: {
+        kind: 'text',
+        label: 'Model',
+        hint: 'Model ID used for summaries. Default: deepseek-flash (DeepSeek-V4.1-Flash).',
+        default: 'deepseek-flash',
+        placeholder: 'deepseek-flash',
+      },
+      maxInputChars: {
+        kind: 'number',
+        label: 'Maximum input characters',
+        hint: 'Longer reasoning traces are clamped head and tail before summarization. Default: 12000.',
+        default: '12000',
+        min: 100,
+        max: 200000,
+      },
+      maxOutputTokens: {
+        kind: 'number',
+        label: 'Maximum output tokens',
+        hint: 'Completion token budget for one summary call, including any model reasoning tokens. Default: 2000.',
+        default: '2000',
+        min: 50,
+        max: 32768,
+      },
+      minChars: {
+        kind: 'number',
+        label: 'Minimum input characters',
+        hint: 'Reasoning traces shorter than this are not summarized. Minimum and default: 160.',
+        default: '160',
+        min: 160,
+        max: 100000,
+      },
+      timeoutMs: {
+        kind: 'number',
+        label: 'Timeout (ms)',
+        hint: 'Per-call timeout in milliseconds. Default: 25000.',
+        default: '25000',
+        min: 1000,
+        max: 300000,
+      },
+      maxCallsPerSession: {
+        kind: 'number',
+        label: 'Maximum calls per session',
+        hint: 'Hard summary-call ceiling for each session. Set to 0 to disable calls for every session. Default: 300.',
+        default: '300',
+        min: 0,
+        max: 10000,
+      },
+      maxCallsTotal: {
+        kind: 'number',
+        label: 'Maximum calls per process',
+        hint: 'Hard summary-call ceiling for this process until restart. Set to 0 to disable all calls. Default: 600.',
+        default: '600',
+        min: 0,
+        max: 100000,
+      },
+    };
+
+    const SETTINGS_GROUPS = [
+      { title: 'Summary generation', fields: ['enabled', 'provider', 'model'] },
+      { title: 'Input and output', fields: ['maxInputChars', 'maxOutputTokens', 'minChars'] },
+      { title: 'Costs and reliability', fields: ['timeoutMs', 'maxCallsPerSession', 'maxCallsTotal'] },
+    ];
 
     /* ------------------------------------------------------------------ *
      * Text helpers (mirror the shipped reasoning-text.js)
@@ -307,6 +389,33 @@ window.__ModuleLoader__.load({
 .ts-raw{max-height:360px;overflow:auto;overscroll-behavior:contain}
 .ts-stopped{display:inline-block;margin-left:6px;font-size:12px;opacity:.55}
 .ts-hidden{display:none}
+.ts-settings{display:flex;flex-direction:column;gap:20px;min-width:0;padding:8px 0;color:var(--dsw-alias-label-primary,#d6d6d6);font-size:13px}
+.ts-settings-header{display:flex;flex-direction:column;gap:6px}
+.ts-settings-title{margin:0;font-size:18px;line-height:28px;font-weight:500;color:var(--dsw-alias-label-primary,#d6d6d6)}
+.ts-settings-desc{margin:0;font-size:13px;line-height:20px;color:var(--dsw-alias-label-secondary,#8b8f96)}
+.ts-settings-group{display:flex;flex-direction:column;gap:10px;min-width:0}
+.ts-settings-group-title{margin:0;font-size:13px;line-height:22px;font-weight:500;color:var(--dsw-alias-label-primary,#d6d6d6)}
+.ts-settings-card{min-width:0;padding:0 16px;border:0.5px solid var(--dsw-alias-settings-card-stroke,rgba(127,127,127,.22));border-radius:var(--dsw-radius-xl,12px);background:var(--dsw-alias-settings-card-fill,rgba(127,127,127,.04))}
+.ts-settings-field{display:flex;flex-direction:column;gap:6px;padding:12px 0}
+.ts-settings-field + .ts-settings-field,.ts-settings-check + .ts-settings-field,.ts-settings-field + .ts-settings-check{border-top:0.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.16))}
+.ts-settings-label{font-size:13px;font-weight:500;line-height:1.5;color:var(--dsw-alias-label-primary,#d6d6d6)}
+.ts-settings-input{height:34px;padding:0 12px;box-sizing:border-box;border:0.5px solid var(--dsw-alias-border-l4,rgba(127,127,127,.35));border-radius:var(--dsw-radius-md,8px);background:var(--dsw-alias-bg-layer-3,#1b1b1b);font:inherit;font-size:13px;line-height:1.5;color:var(--dsw-alias-label-primary,#d6d6d6)}
+.ts-settings-input:focus-visible{outline:none;border-color:var(--dsw-alias-state-business-primary,#4d6bfe)}
+.ts-settings-input[aria-invalid="true"]{border-color:var(--dsw-alias-state-error-primary,#e5484d)}
+.ts-settings-input:disabled{color:var(--dsw-alias-label-tertiary,#6f737a);cursor:default}
+.ts-settings-hint{margin:0;font-size:12px;line-height:1.5;color:var(--dsw-alias-label-tertiary,#6f737a)}
+.ts-settings-error{margin:0;font-size:12px;line-height:1.5;color:var(--dsw-alias-state-error-primary,#e5484d)}
+.ts-settings-check{display:flex;align-items:flex-start;gap:10px;padding:12px 0}
+.ts-settings-checkbox{flex:none;width:16px;height:16px;margin:2px 0 0;accent-color:var(--dsw-alias-state-business-primary,#4d6bfe)}
+.ts-settings-check-copy{display:flex;flex-direction:column;gap:2px;min-width:0}
+.ts-settings-notice{margin:0;font-size:12px;line-height:1.5;color:var(--dsw-alias-label-tertiary,#6f737a)}
+.ts-settings-footer{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-top:16px}
+.ts-settings-status{flex:1;min-width:160px;margin:0;font-size:12px;line-height:1.5;color:var(--dsw-alias-label-secondary,#8b8f96)}
+.ts-settings-status[data-kind="error"]{color:var(--dsw-alias-state-error-primary,#e5484d)}
+.ts-settings-button{appearance:none;border:1px solid transparent;border-radius:var(--dsw-radius-md,8px);padding:5px 14px;font:inherit;font-size:13px;line-height:1.5;cursor:pointer;background:var(--dsw-alias-label-primary,#d6d6d6);color:var(--dsw-alias-bg-layer-3,#1b1b1b)}
+.ts-settings-button:disabled{opacity:.4;cursor:default}
+.ts-settings-button:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,#4d6bfe));outline-offset:1px}
+.ts-settings-button-secondary{background:transparent;color:var(--dsw-alias-label-primary,#d6d6d6);border-color:var(--dsw-alias-border-l4,rgba(127,127,127,.35))}
 `;
 
     function ensureStyles() {
@@ -597,10 +706,305 @@ window.__ModuleLoader__.load({
     };
 
     /* ------------------------------------------------------------------ *
+     * Settings page (DSH Settings → Think Summary)
+     * ------------------------------------------------------------------ */
+    function toSettingsDraft(value) {
+      const source = value !== null && typeof value === 'object' ? value : {};
+      const draft = {};
+      for (const [key, spec] of Object.entries(SETTINGS_FIELDS)) {
+        const current = source[key];
+        if (spec.kind === 'boolean') draft[key] = current !== false;
+        else if (spec.kind === 'number') {
+          draft[key] = typeof current === 'number' && Number.isFinite(current) ? String(current) : spec.default;
+        } else {
+          draft[key] = typeof current === 'string' ? current : spec.default;
+        }
+      }
+      return draft;
+    }
+
+    function validateSettingsDraft(draft) {
+      const values = {};
+      const errors = {};
+      for (const [key, spec] of Object.entries(SETTINGS_FIELDS)) {
+        if (spec.kind === 'boolean') {
+          values[key] = Boolean(draft[key]);
+          continue;
+        }
+        const text = draft[key] === undefined || draft[key] === null ? '' : String(draft[key]).trim();
+        if (spec.kind === 'text') {
+          if (text === '') errors[key] = `Enter ${spec.label.toLowerCase()}.`;
+          else values[key] = text;
+          continue;
+        }
+        if (!/^\d+$/u.test(text)) {
+          errors[key] = `Enter a whole number from ${spec.min} to ${spec.max}.`;
+          continue;
+        }
+        const number = Number(text);
+        if (number < spec.min || number > spec.max) {
+          errors[key] = `Enter a whole number from ${spec.min} to ${spec.max}.`;
+          continue;
+        }
+        values[key] = number;
+      }
+      return { values, errors, valid: Object.keys(errors).length === 0 };
+    }
+
+    function ThinkSummarySettingsIcon(props) {
+      const size = typeof props.size === 'number' ? props.size : 16;
+      return h('svg', {
+        width: size,
+        height: size,
+        viewBox: '0 0 16 16',
+        fill: 'none',
+        'aria-hidden': true,
+      },
+      h('path', {
+        d: 'M2.5 3.5h11v7.2H8.3L5 13.2v-2.5H2.5V3.5Z',
+        stroke: 'currentColor',
+        strokeWidth: 1.2,
+        strokeLinejoin: 'round',
+      }),
+      h('path', {
+        d: 'M5 6h6M5 8h4',
+        stroke: 'currentColor',
+        strokeWidth: 1.2,
+        strokeLinecap: 'round',
+      }));
+    }
+
+    function ThinkSummarySettings(props) {
+      const form = props.configForm;
+      const formAvailable = form !== undefined && form !== null
+        && typeof form.getSnapshot === 'function' && typeof form.subscribe === 'function'
+        && typeof form.mutate === 'function';
+      const [snapshot, setSnapshot] = React.useState(() => {
+        if (!formAvailable) return { status: 'unavailable', value: undefined, writable: false, revision: undefined };
+        try { return form.getSnapshot(); } catch { return { status: 'unavailable', value: undefined, writable: false, revision: undefined }; }
+      });
+      const accepted = snapshot !== null && snapshot.status === 'ready' ? snapshot.value : undefined;
+      const acceptedDraft = toSettingsDraft(accepted);
+      const acceptedSignature = JSON.stringify(acceptedDraft);
+      const [draft, setDraft] = React.useState(() => acceptedDraft);
+      const [dirty, setDirty] = React.useState(false);
+      const [saving, setSaving] = React.useState(false);
+      const [notice, setNotice] = React.useState(null);
+      const dirtyRef = React.useRef(false);
+      const baseRef = React.useRef(null);
+
+      React.useEffect(() => {
+        if (!formAvailable) return undefined;
+        const sync = () => setSnapshot(form.getSnapshot());
+        sync();
+        return form.subscribe(sync);
+      }, [form]);
+
+      React.useEffect(() => {
+        if (dirtyRef.current) return;
+        const nextDraft = toSettingsDraft(accepted);
+        setDraft(nextDraft);
+        baseRef.current = {
+          revision: snapshot === null ? undefined : snapshot.revision,
+          values: validateSettingsDraft(nextDraft).values,
+        };
+      }, [acceptedSignature, snapshot === null ? undefined : snapshot.revision]);
+
+      const edit = React.useCallback((key, value) => {
+        if (!dirtyRef.current) {
+          baseRef.current = {
+            revision: snapshot === null ? undefined : snapshot.revision,
+            values: validateSettingsDraft(toSettingsDraft(accepted)).values,
+          };
+          dirtyRef.current = true;
+        }
+        setDraft((current) => ({ ...current, [key]: value }));
+        setDirty(true);
+        setNotice(null);
+      }, [acceptedSignature, snapshot === null ? undefined : snapshot.revision]);
+
+      const discard = React.useCallback(() => {
+        const nextDraft = toSettingsDraft(accepted);
+        setDraft(nextDraft);
+        setDirty(false);
+        dirtyRef.current = false;
+        baseRef.current = {
+          revision: snapshot === null ? undefined : snapshot.revision,
+          values: validateSettingsDraft(nextDraft).values,
+        };
+        setNotice(null);
+      }, [acceptedSignature, snapshot === null ? undefined : snapshot.revision]);
+
+      const save = React.useCallback(() => {
+        if (!formAvailable || isSettingsSaveBlocked(snapshot, saving)) return;
+        const checked = validateSettingsDraft(draft);
+        if (!checked.valid) {
+          setNotice({ kind: 'error', text: 'Fix the highlighted fields before saving.' });
+          return;
+        }
+        const base = baseRef.current === null
+          ? {
+            revision: snapshot.revision,
+            values: validateSettingsDraft(toSettingsDraft(accepted)).values,
+          }
+          : baseRef.current;
+        const ops = [];
+        for (const key of Object.keys(SETTINGS_FIELDS)) {
+          if (!Object.is(checked.values[key], base.values[key])) {
+            ops.push({ op: 'set', path: [key], value: checked.values[key] });
+          }
+        }
+        if (ops.length === 0) {
+          setNotice({ kind: 'ok', text: 'No changes to save.' });
+          return;
+        }
+        setSaving(true);
+        setNotice(null);
+        Promise.resolve(form.mutate(ops, base.revision)).then(
+          (acceptedWrite) => {
+            setSaving(false);
+            if (!acceptedWrite) {
+              setNotice({
+                kind: 'error',
+                text: 'Could not save settings. Another change may have been saved first; Discard to load the latest values.',
+              });
+              return;
+            }
+            const savedDraft = toSettingsDraft(checked.values);
+            setDraft(savedDraft);
+            setDirty(false);
+            dirtyRef.current = false;
+            baseRef.current = {
+              revision: typeof snapshot.revision === 'number' ? snapshot.revision + 1 : base.revision,
+              values: checked.values,
+            };
+            setNotice({ kind: 'ok', text: 'Settings saved.' });
+          },
+          (error) => {
+            setSaving(false);
+            const message = error && typeof error.message === 'string' ? error.message : '';
+            setNotice({
+              kind: 'error',
+              text: message === '' ? 'Could not save settings.' : `Could not save settings: ${message}`,
+            });
+          },
+        );
+      }, [form, snapshot, draft, saving, acceptedSignature]);
+
+      const header = h('div', { className: 'ts-settings-header' },
+        h('h3', { className: 'ts-settings-title' }, 'Think Summary'),
+        h('p', { className: 'ts-settings-desc' },
+          'Configure the English progress summaries shown in Thinking rows. Saved changes apply to this profile immediately.'));
+
+      if (!formAvailable) {
+        return h('div', { className: 'ts-settings', 'data-think-summary-settings': '' },
+          header,
+          h('p', { className: 'ts-settings-hint', role: 'status' },
+            'Think Summary settings are unavailable. Make sure the plugin is enabled, then reload or reconnect.'));
+      }
+      if (snapshot === null || snapshot.status === 'loading') {
+        return h('div', { className: 'ts-settings', 'data-think-summary-settings': '' },
+          header,
+          h('p', { className: 'ts-settings-hint', role: 'status' }, 'Loading Think Summary settings…'));
+      }
+
+      if (snapshot.status !== 'ready' || accepted === undefined || accepted === null) {
+        return h('div', { className: 'ts-settings', 'data-think-summary-settings': '' },
+          header,
+          h('p', { className: 'ts-settings-hint', role: 'status' },
+            'Think Summary settings are unavailable. Make sure the plugin is enabled, then reload or reconnect.'));
+      }
+
+      const checked = validateSettingsDraft(draft);
+      const baseline = dirty && baseRef.current !== null
+        ? baseRef.current.values
+        : validateSettingsDraft(acceptedDraft).values;
+      let hasChanges = false;
+      if (checked.valid) {
+        for (const key of Object.keys(SETTINGS_FIELDS)) {
+          if (!Object.is(checked.values[key], baseline[key])) {
+            hasChanges = true;
+            break;
+          }
+        }
+      }
+      const disabled = !snapshot.writable || saving;
+
+      function renderField(key) {
+        const spec = SETTINGS_FIELDS[key];
+        const id = `ts-setting-${key}`;
+        const error = checked.errors[key];
+        if (spec.kind === 'boolean') {
+          return h('div', { key, className: 'ts-settings-check' },
+            h('input', {
+              id,
+              className: 'ts-settings-checkbox',
+              type: 'checkbox',
+              checked: Boolean(draft[key]),
+              disabled,
+              onChange: (event) => edit(key, event.target.checked),
+            }),
+            h('div', { className: 'ts-settings-check-copy' },
+              h('label', { className: 'ts-settings-label', htmlFor: id }, spec.label),
+              h('p', { className: 'ts-settings-hint' }, spec.hint)));
+        }
+        const messageId = `${id}-message`;
+        return h('div', { key, className: 'ts-settings-field' },
+          h('label', { className: 'ts-settings-label', htmlFor: id }, spec.label),
+          h('input', {
+            id,
+            className: 'ts-settings-input',
+            type: 'text',
+            ...(spec.kind === 'number' ? { inputMode: 'numeric' } : {}),
+            value: draft[key],
+            placeholder: spec.placeholder === undefined ? '' : spec.placeholder,
+            disabled,
+            'aria-invalid': error === undefined ? undefined : true,
+            'aria-describedby': messageId,
+            onChange: (event) => edit(key, event.target.value),
+          }),
+          error === undefined
+            ? h('p', { id: messageId, className: 'ts-settings-hint' }, spec.hint)
+            : h('p', { id: messageId, className: 'ts-settings-error' }, error));
+      }
+
+      return h('div', { className: 'ts-settings', 'data-think-summary-settings': '' },
+        header,
+        snapshot.writable ? null : h('p', { className: 'ts-settings-notice', role: 'status' },
+          'This profile configuration is read-only.'),
+        ...SETTINGS_GROUPS.map((group) =>
+          h('section', { key: group.title, className: 'ts-settings-group' },
+            h('h4', { className: 'ts-settings-group-title' }, group.title),
+            h('div', { className: 'ts-settings-card' }, group.fields.map(renderField)))),
+        h('div', { className: 'ts-settings-footer' },
+          notice === null
+            ? h('span', { className: 'ts-settings-status' })
+            : h('p', { className: 'ts-settings-status', 'data-kind': notice.kind, role: 'status' }, notice.text),
+          h('button', {
+            type: 'button',
+            className: 'ts-settings-button ts-settings-button-secondary',
+            disabled: !dirty || saving,
+            onClick: discard,
+          }, 'Discard'),
+          h('button', {
+            type: 'button',
+            className: 'ts-settings-button',
+            disabled: !hasChanges || saving || disabled || !checked.valid,
+            onClick: save,
+          }, saving ? 'Saving…' : 'Save changes')));
+    }
+
+    /** Save is blocked unless the entry is ready, writable, and idle. */
+    function isSettingsSaveBlocked(snapshot, saving) {
+      return saving === true || snapshot === null || snapshot === undefined
+        || snapshot.status !== 'ready' || snapshot.writable === false;
+    }
+
+    /* ------------------------------------------------------------------ *
      * Plugin registration
      * ------------------------------------------------------------------ */
     return {
-      inject: ['slots'],
+      inject: ['slots', 'configForms'],
 
       apply(ctx) {
         if (typeof ctx.slots?.inject !== 'function' || typeof ctx.slots?.register !== 'function') {
@@ -624,6 +1028,27 @@ window.__ModuleLoader__.load({
             }, h(AssistantStep, slotProps)))));
         } catch (error) {
           console.warn('[dsh-think-summary-en] Failed to shadow assistant-step; the shipped renderer stays in place:',
+            error && error.message ? error.message : String(error));
+        }
+
+        const configForm = ctx.configForms !== undefined && ctx.configForms !== null
+          && typeof ctx.configForms.get === 'function'
+          ? ctx.configForms.get(SETTINGS_ID)
+          : undefined;
+        try {
+          ctx.slots.inject('settings.section', () => ctx.slots.register({
+            name: 'settings.section',
+            id: SETTINGS_ID,
+            order: 35,
+            label: () => 'Think Summary',
+            inject: () => ({ configForm }),
+          }, ThinkSummarySettings));
+          ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
+            name: 'settings.section.icon',
+            id: SETTINGS_ID,
+          }, ThinkSummarySettingsIcon));
+        } catch (error) {
+          console.warn('[dsh-think-summary-en] Failed to register the settings page:',
             error && error.message ? error.message : String(error));
         }
       },
