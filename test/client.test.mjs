@@ -169,7 +169,57 @@ function findNode(node, predicate) {
   return findNode(node.children, predicate);
 }
 
-function loadClient({ fetchImpl, language = 'en-US' } = {}) {
+const DEFAULT_SETTINGS_VALUE = {
+  enabled: true,
+  provider: 'deepseek-official',
+  model: 'deepseek-flash',
+  maxInputChars: 12000,
+  maxOutputTokens: 2000,
+  timeoutMs: 25000,
+  maxCallsPerSession: 300,
+  maxCallsTotal: 600,
+  minChars: 160,
+  cacheFile: '',
+};
+
+function createFakeConfigForm(initialValue = DEFAULT_SETTINGS_VALUE, options = {}) {
+  let snapshot = {
+    status: options.status ?? 'ready',
+    value: initialValue,
+    writable: options.writable ?? true,
+    revision: options.revision ?? 1,
+  };
+  const listeners = new Set();
+  const mutateCalls = [];
+  return {
+    mutateCalls,
+    getSnapshot() {
+      return snapshot;
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    async mutate(ops, expectedRevision) {
+      mutateCalls.push({ ops, expectedRevision });
+      if (options.reject === true) return false;
+      if (typeof expectedRevision === 'number' && expectedRevision !== snapshot.revision) return false;
+      const next = { ...snapshot.value };
+      for (const op of ops) {
+        if (op.op === 'set') next[op.path[0]] = op.value;
+      }
+      snapshot = { ...snapshot, value: next, revision: snapshot.revision + 1 };
+      for (const listener of [...listeners]) listener();
+      return true;
+    },
+    setSnapshot(next) {
+      snapshot = next;
+      for (const listener of [...listeners]) listener();
+    },
+  };
+}
+
+function loadClient({ fetchImpl, language = 'en-US', configForm = createFakeConfigForm() } = {}) {
   let registration = null;
   const styleTags = [];
   const windowObject = {
@@ -222,16 +272,24 @@ function loadClient({ fetchImpl, language = 'en-US' } = {}) {
   });
   assert.equal(plugin.inject[0], 'slots');
 
+  const registrations = new Map();
   let registered = null;
   plugin.apply({
     slots: {
       inject(name, callback) {
-        assert.equal(name, 'conversation.chat.node');
         return callback();
       },
       register(options, render) {
-        registered = { options, render };
+        const record = { options, render };
+        if (options.name === 'conversation.chat.node') registered = record;
+        else registrations.set(`${options.name}:${options.id ?? options.key ?? ''}`, record);
         return () => {};
+      },
+    },
+    configForms: {
+      get(id) {
+        assert.equal(id, 'think-summary-en');
+        return configForm;
       },
     },
   });
@@ -239,13 +297,32 @@ function loadClient({ fetchImpl, language = 'en-US' } = {}) {
   assert.equal(registered.options.name, 'conversation.chat.node');
   assert.equal(registered.options.key, 'assistant-step');
   assert.equal(registered.options.priority, -1);
+  assert.equal(plugin.inject.includes('configForms'), true);
 
   function mount(slotProps) {
     const renderer = createRenderer(registered.render(slotProps));
     return renderer;
   }
 
-  return { registration, registered, styleTags, fetchCalls, mount };
+  function mountSettings() {
+    const record = registrations.get('settings.section:think-summary-en');
+    assert.ok(record, 'client should register the Think Summary settings section');
+    const injected = typeof record.options.inject === 'function' ? record.options.inject() : {};
+    return createRenderer({ type: record.render, props: { ...injected, close: () => {} } });
+  }
+
+  return {
+    registration,
+    registered,
+    registrations,
+    settings: registrations.get('settings.section:think-summary-en'),
+    settingsIcon: registrations.get('settings.section.icon:think-summary-en'),
+    configForm,
+    styleTags,
+    fetchCalls,
+    mount,
+    mountSettings,
+  };
 }
 
 const LONG_REASONING = [
@@ -343,4 +420,210 @@ test('interrupted steps show the English Stopped marker', () => {
   const text = collectText(renderer.render());
   assert.match(text, /The step was interrupted before it finished\./);
   assert.match(text, /Stopped/);
+});
+
+test('registers a Think Summary settings section with English fields and defaults', async () => {
+  const client = loadClient();
+  assert.ok(client.settings, 'settings.section registration should exist');
+  assert.equal(client.settings.options.id, 'think-summary-en');
+  assert.equal(client.settings.options.order, 35);
+  assert.equal(client.settings.options.label(), 'Think Summary');
+  assert.ok(client.settingsIcon, 'settings.section.icon registration should exist');
+  assert.equal(client.settingsIcon.options.id, 'think-summary-en');
+  assert.equal(client.settings.options.inject().configForm, client.configForm);
+
+  const renderer = client.mountSettings();
+  renderer.render();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const tree = renderer.render();
+  const text = collectText(tree);
+  for (const expected of ['Think Summary', 'Summary generation', 'Provider', 'Model', 'Input and output', 'Costs and reliability', 'Save changes', 'Discard']) {
+    assert.match(text, new RegExp(expected));
+  }
+  const provider = findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-provider');
+  const model = findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-model');
+  const maxInput = findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-maxInputChars');
+  assert.equal(provider.props.value, 'deepseek-official');
+  assert.equal(model.props.value, 'deepseek-flash');
+  assert.equal(maxInput.props.value, '12000');
+  const saveButton = findNode(tree, (node) => node.tag === 'button' && collectText(node) === 'Save changes');
+  assert.equal(saveButton.props.disabled, true, 'save is disabled until a field changes');
+});
+
+test('edits settings, saves only changed fields with the current revision, and confirms success', async () => {
+  const client = loadClient();
+  const renderer = client.mountSettings();
+  renderer.render();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  let tree = renderer.render();
+  let maxInput = findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-maxInputChars');
+  maxInput.props.onChange({ target: { value: '9000' } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  tree = renderer.render();
+  maxInput = findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-maxInputChars');
+  assert.equal(maxInput.props.value, '9000');
+  const saveButton = findNode(tree, (node) => node.tag === 'button' && collectText(node) === 'Save changes');
+  assert.equal(saveButton.props.disabled, false);
+  saveButton.props.onClick();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  tree = renderer.render();
+  assert.equal(client.configForm.mutateCalls.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(client.configForm.mutateCalls[0])), {
+    ops: [{ op: 'set', path: ['maxInputChars'], value: 9000 }],
+    expectedRevision: 1,
+  });
+  assert.equal(client.configForm.getSnapshot().revision, 2);
+  assert.match(collectText(tree), /Settings saved\./);
+  assert.equal(findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-maxInputChars').props.value, '9000');
+});
+
+test('invalid settings show a field error and disable save; Discard restores the accepted value', async () => {
+  const client = loadClient();
+  const renderer = client.mountSettings();
+  renderer.render();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  let tree = renderer.render();
+  let maxInput = findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-maxInputChars');
+  maxInput.props.onChange({ target: { value: '50' } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  tree = renderer.render();
+  assert.match(collectText(tree), /Enter a whole number from 100 to 200000\./);
+  let saveButton = findNode(tree, (node) => node.tag === 'button' && collectText(node) === 'Save changes');
+  assert.equal(saveButton.props.disabled, true);
+  assert.equal(client.configForm.mutateCalls.length, 0);
+  const discardButton = findNode(tree, (node) => node.tag === 'button' && collectText(node) === 'Discard');
+  discardButton.props.onClick();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  tree = renderer.render();
+  maxInput = findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-maxInputChars');
+  assert.equal(maxInput.props.value, '12000');
+  saveButton = findNode(tree, (node) => node.tag === 'button' && collectText(node) === 'Save changes');
+  assert.equal(saveButton.props.disabled, true);
+});
+
+test('minChars below the enforced 160-character floor is rejected in the form and schema', async () => {
+  const client = loadClient();
+  const renderer = client.mountSettings();
+  renderer.render();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  let tree = renderer.render();
+  const minChars = findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-minChars');
+  minChars.props.onChange({ target: { value: '100' } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  tree = renderer.render();
+  assert.match(collectText(tree), /Enter a whole number from 160 to 100000\./);
+  assert.equal(findNode(tree, (node) => node.tag === 'button' && collectText(node) === 'Save changes').props.disabled, true);
+  assert.equal(client.configForm.mutateCalls.length, 0);
+});
+
+test('concurrent external settings update is reported as a conflict and does not revert it', async () => {
+  const configForm = createFakeConfigForm(DEFAULT_SETTINGS_VALUE);
+  const client = loadClient({ configForm });
+  const renderer = client.mountSettings();
+  renderer.render();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  let tree = renderer.render();
+  const model = findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-model');
+  model.props.onChange({ target: { value: 'deepseek-v4-pro' } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  tree = renderer.render();
+
+  // Another editor saves a different field while this draft is dirty.
+  configForm.setSnapshot({
+    status: 'ready',
+    value: { ...DEFAULT_SETTINGS_VALUE, maxInputChars: 9000 },
+    writable: true,
+    revision: 2,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  tree = renderer.render();
+  assert.equal(findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-model').props.value, 'deepseek-v4-pro');
+  assert.equal(findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-maxInputChars').props.value, '12000');
+
+  const saveButton = findNode(tree, (node) => node.tag === 'button' && collectText(node) === 'Save changes');
+  assert.equal(saveButton.props.disabled, false);
+  saveButton.props.onClick();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  tree = renderer.render();
+  assert.equal(configForm.mutateCalls.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(configForm.mutateCalls[0])), {
+    ops: [{ op: 'set', path: ['model'], value: 'deepseek-v4-pro' }],
+    expectedRevision: 1,
+  });
+  assert.equal(configForm.getSnapshot().value.maxInputChars, 9000, 'external update must remain intact');
+  assert.equal(configForm.getSnapshot().value.model, 'deepseek-flash', 'conflicting write must not be applied');
+  assert.match(collectText(tree), /Another change may have been saved first; Discard to load the latest values\./);
+  assert.equal(findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-model').props.value, 'deepseek-v4-pro');
+});
+
+test('rejected saves keep the user draft and show an English error', async () => {
+  const configForm = createFakeConfigForm(DEFAULT_SETTINGS_VALUE, { reject: true });
+  const client = loadClient({ configForm });
+  const renderer = client.mountSettings();
+  renderer.render();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  let tree = renderer.render();
+  const model = findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-model');
+  model.props.onChange({ target: { value: 'deepseek-v4-pro' } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  tree = renderer.render();
+  const saveButton = findNode(tree, (node) => node.tag === 'button' && collectText(node) === 'Save changes');
+  saveButton.props.onClick();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  tree = renderer.render();
+  assert.equal(configForm.mutateCalls.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(configForm.mutateCalls[0])), {
+    ops: [{ op: 'set', path: ['model'], value: 'deepseek-v4-pro' }],
+    expectedRevision: 1,
+  });
+  assert.match(collectText(tree), /Could not save settings\. Another change may have been saved first; Discard to load the latest values\./);
+  assert.equal(findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-model').props.value, 'deepseek-v4-pro');
+});
+
+test('read-only and unavailable settings states explain themselves', async () => {
+  const readOnlyClient = loadClient({ configForm: createFakeConfigForm(DEFAULT_SETTINGS_VALUE, { writable: false }) });
+  const readOnlyRenderer = readOnlyClient.mountSettings();
+  readOnlyRenderer.render();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const readOnlyTree = readOnlyRenderer.render();
+  assert.match(collectText(readOnlyTree), /This profile configuration is read-only\./);
+  assert.equal(findNode(readOnlyTree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-provider').props.disabled, true);
+  assert.equal(findNode(readOnlyTree, (node) => node.tag === 'button' && collectText(node) === 'Save changes').props.disabled, true);
+
+  const unavailableClient = loadClient({
+    configForm: createFakeConfigForm(undefined, { status: 'unavailable', writable: false }),
+  });
+  const unavailableRenderer = unavailableClient.mountSettings();
+  unavailableRenderer.render();
+  const unavailableTree = unavailableRenderer.render();
+  assert.match(collectText(unavailableTree), /Think Summary settings are unavailable\./);
+
+  const missingFormClient = loadClient({ configForm: null });
+  const missingFormRenderer = missingFormClient.mountSettings();
+  const missingFormTree = missingFormRenderer.render();
+  assert.match(collectText(missingFormTree), /Think Summary settings are unavailable\./);
+  assert.doesNotMatch(collectText(missingFormTree), /Loading Think Summary settings/);
+});
+
+test('too-short host skip names the configured minimum in its tooltip', async () => {
+  const client = loadClient({
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      async json() {
+        return { bullets: null, skipped: 'too-short' };
+      },
+    }),
+  });
+  const renderer = client.mount(stepProps({ status: 'done' }));
+  renderer.render();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const tree = renderer.render();
+  assert.match(collectText(tree), /Summary paused/);
+  const button = findNode(tree, (node) => node.tag === 'button' && node.props.className === 'ts-head');
+  assert.equal(button.props.title, 'This step is shorter than the configured minimum input length.');
 });

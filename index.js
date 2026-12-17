@@ -22,6 +22,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import Schema from '@deepseek-ai/schemastery';
 
 export const name = 'dsh-think-summary-en';
 
@@ -55,6 +56,73 @@ const DEFAULTS = {
   // Disk cache location (empty string means memory only).
   cacheFile: '',
 };
+
+/**
+ * Validated plugin configuration. Every runtime preference is volatile so the
+ * DSH Settings form can edit it live through the shared config form service.
+ * `cacheFile` is a boot-time path and stays out of the live settings form.
+ */
+export const Config = Schema.object({
+  enabled: Schema.boolean()
+    .default(DEFAULTS.enabled)
+    .description('Master switch for summary generation. When off, the UI falls back to raw previews and no model calls are made.')
+    .volatile(),
+  provider: Schema.string()
+    .min(1)
+    .default(DEFAULTS.provider)
+    .description('Registered LLM provider route used for summaries. Defaults to the official DeepSeek API provider.')
+    .volatile(),
+  model: Schema.string()
+    .min(1)
+    .default(DEFAULTS.model)
+    .description('Model ID used for summaries. deepseek-flash is DeepSeek-V4.1-Flash on the official DeepSeek API.')
+    .volatile(),
+  maxInputChars: Schema.number()
+    .min(100)
+    .max(200000)
+    .step(1)
+    .default(DEFAULTS.maxInputChars)
+    .description('Maximum reasoning-trace characters sent to the model per summary; longer traces are clamped head and tail.')
+    .volatile(),
+  maxOutputTokens: Schema.number()
+    .min(50)
+    .max(32768)
+    .step(1)
+    .default(DEFAULTS.maxOutputTokens)
+    .description('Maximum completion tokens allowed for a summary call, including any model reasoning tokens.')
+    .volatile(),
+  timeoutMs: Schema.number()
+    .min(1000)
+    .max(300000)
+    .step(1)
+    .default(DEFAULTS.timeoutMs)
+    .description('Per-call timeout in milliseconds.')
+    .volatile(),
+  maxCallsPerSession: Schema.number()
+    .min(0)
+    .max(10000)
+    .step(1)
+    .default(DEFAULTS.maxCallsPerSession)
+    .description('Maximum summary calls per session. Set to 0 to disable calls for every session.')
+    .volatile(),
+  maxCallsTotal: Schema.number()
+    .min(0)
+    .max(100000)
+    .step(1)
+    .default(DEFAULTS.maxCallsTotal)
+    .description('Maximum summary calls per process until restart. Set to 0 to disable all calls.')
+    .volatile(),
+  minChars: Schema.number()
+    .min(160)
+    .max(100000)
+    .step(1)
+    .default(DEFAULTS.minChars)
+    .description('Reasoning traces shorter than this are not summarized. Minimum and default: 160.')
+    .volatile(),
+  cacheFile: Schema.string()
+    .default(DEFAULTS.cacheFile)
+    .description('Optional boot-time cache file path. Empty uses ~/.dsh/storages/think-summary-en/cache.json.'),
+});
 
 const SYSTEM_PROMPT = [
   'You are the progress narrator for a coding-assistant conversation.',
@@ -218,13 +286,25 @@ function defaultCacheFile() {
   return join(home, 'storages', 'think-summary-en', 'cache.json');
 }
 
+/** Read a plain test value or a live Cordis Volatile config field. */
+function readConfigValue(source, key) {
+  const raw = source[key];
+  const value = raw !== null && typeof raw === 'object' && typeof raw.get === 'function'
+    ? raw.get()
+    : raw;
+  return value === undefined || value === null ? DEFAULTS[key] : value;
+}
+
 export function apply(ctx, config = {}) {
-  const cfg = { ...DEFAULTS, ...(config === null || typeof config !== 'object' ? {} : config) };
+  const source = config !== null && typeof config === 'object' ? config : {};
+  /** Current value of a config field, including live Settings edits. */
+  const option = (key) => readConfigValue(source, key);
   /** @type {Map<string, string[]>} text fingerprint -> progress sentences */
   const cache = new Map();
 
   // Disk cache so restarts do not re-bill the same steps. Failures are ignored.
-  const cacheFile = cfg.cacheFile === '' ? defaultCacheFile() : cfg.cacheFile;
+  const configuredCacheFile = option('cacheFile');
+  const cacheFile = configuredCacheFile === '' ? defaultCacheFile() : configuredCacheFile;
   if (typeof cacheFile === 'string' && cacheFile !== '') {
     try {
       const parsed = JSON.parse(readFileSync(cacheFile, 'utf8'));
@@ -294,14 +374,14 @@ export function apply(ctx, config = {}) {
 
       const task = withSlot(async () => {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), cfg.timeoutMs);
+        const timer = setTimeout(() => controller.abort(), option('timeoutMs'));
         try {
           let output = '';
           let finish;
           const base = {
-            provider: cfg.provider,
-            model: cfg.model,
-            maxTokens: cfg.maxOutputTokens,
+            provider: option('provider'),
+            model: option('model'),
+            maxTokens: option('maxOutputTokens'),
           };
           // Summaries do not need deep reasoning. Pick the model's lowest
           // reasoning effort so maxTokens is not spent thinking instead of
@@ -374,7 +454,7 @@ export function apply(ctx, config = {}) {
         if (typeof llmService.prepareCall !== 'function') return { prepareCall: false };
         let seen = null;
         const call = await llmService.prepareCall(
-          { provider: cfg.provider, model: cfg.model, maxTokens: cfg.maxOutputTokens },
+          { provider: option('provider'), model: option('model'), maxTokens: option('maxOutputTokens') },
           new AbortController().signal,
           (controls, model) => {
             seen = model;
@@ -392,25 +472,25 @@ export function apply(ctx, config = {}) {
       async status() {
         return {
           ok: true,
-          enabled: cfg.enabled,
-          provider: cfg.provider,
-          model: cfg.model,
-          maxInputChars: cfg.maxInputChars,
+          enabled: option('enabled'),
+          provider: option('provider'),
+          model: option('model'),
+          maxInputChars: option('maxInputChars'),
           cached: cache.size,
           calls: [...calls.values()].reduce((a, b) => a + b, 0),
         };
       },
       async summarize(args) {
-        if (cfg.enabled === false) return { skipped: 'disabled' };
+        if (option('enabled') === false) return { skipped: 'disabled' };
         const text = typeof args.text === 'string' ? args.text : '';
         const sessionId = typeof args.sessionId === 'string' ? args.sessionId : 'unknown';
-        if (text.trim().length < cfg.minChars) return { skipped: 'too-short' };
+        if (text.trim().length < option('minChars')) return { skipped: 'too-short' };
 
         const used = calls.get(sessionId) ?? 0;
-        if (used >= cfg.maxCallsPerSession) return { skipped: 'budget' };
-        if (totalCalls >= cfg.maxCallsTotal) return { skipped: 'budget-total' };
+        if (used >= option('maxCallsPerSession')) return { skipped: 'budget' };
+        if (totalCalls >= option('maxCallsTotal')) return { skipped: 'budget-total' };
 
-        const clamped = clampText(text, cfg.maxInputChars);
+        const clamped = clampText(text, option('maxInputChars'));
         const fingerprint = cacheKey(clamped);
         if (!cache.has(fingerprint)) {
           calls.set(sessionId, used + 1);
@@ -418,7 +498,7 @@ export function apply(ctx, config = {}) {
         }
 
         const result = await summarize(clamped, sessionId);
-        return { bullets: result.bullets, cached: result.cached, model: cfg.model };
+        return { bullets: result.bullets, cached: result.cached, model: option('model') };
       },
     };
 
@@ -480,7 +560,7 @@ export function apply(ctx, config = {}) {
 
     try {
       scoped.webServer.register({ kind: 'prefix', path: ROUTE, handler });
-      log(`route registered at ${ROUTE} (${cfg.provider}/${cfg.model})`);
+      log(`route registered at ${ROUTE} (${option('provider')}/${option('model')})`);
     } catch (error) {
       log(`route registration failed: ${error && error.message ? error.message : String(error)}`);
     }

@@ -65,6 +65,26 @@ dsh plugin --profile <your-profile> add ./dsh-think-summary-EN
 Some builds also expose a plugin registry under **Settings → Plugins**. Restart Harness once
 after installing: the host half is loaded as a forked module and cannot be hot-swapped.
 
+## Settings
+
+Open **Settings** (the account menu → **Settings**, or `Ctrl+Alt+,` on Windows/Linux) and choose
+**Think Summary** in the sidebar. The same form is available from **Plugins →
+dsh-think-summary-en → Configure**.
+
+The page edits the live plugin configuration through DSH's shared configuration form service:
+
+- provider and model
+- enable/disable summaries
+- maximum input characters, maximum output tokens, and minimum input characters
+- per-call timeout
+- per-session and per-process call ceilings
+
+Only changed fields are written when you choose **Save changes**. Changes are validated in the
+browser and again by the host schema, apply immediately without restarting the plugin, and are
+persisted in the profile's `cordis.patch.yml`. **Discard** restores the last accepted values.
+If another editor saves the same profile first, Save reports a conflict and keeps your draft;
+choose Discard to load the latest values before editing again.
+
 ## Defaults and configuration
 
 The bundle row lives in `cordis.patch.yml` and uses the official DeepSeek API route by default:
@@ -73,7 +93,7 @@ The bundle row lives in `cordis.patch.yml` and uses the official DeepSeek API ro
 - **Model:** `deepseek-flash` (displayed as **DeepSeek-V4.1-Flash**)
 - **Maximum input:** `maxInputChars: 12000`
 
-Override any value in your profile's `cordis.patch.yml` (or the plugin's config panel):
+Use the Settings page above, or override values directly in your profile's `cordis.patch.yml`:
 
 ```yaml
 - id: think-summary-en
@@ -88,16 +108,16 @@ Override any value in your profile's `cordis.patch.yml` (or the plugin's config 
     maxCallsTotal: 600                # per-process cost ceiling
 ```
 
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `enabled` | `true` | Master switch. `false` keeps the UI but makes no model calls. |
-| `provider` / `model` | `deepseek-official` / `deepseek-flash` | Route used for summarizing (DeepSeek-V4.1-Flash). |
-| `maxInputChars` | `12000` | Reasoning is clamped head+tail beyond this many characters. |
-| `maxOutputTokens` | `2000` | Total completion budget. |
-| `timeoutMs` | `25000` | Per-call timeout. |
-| `minChars` | `160` | Steps shorter than this are not worth a call. |
-| `maxCallsPerSession` / `maxCallsTotal` | `300` / `600` | Hard cost ceilings. |
-| `cacheFile` | `~/.dsh/storages/think-summary-en/cache.json` | Persisted cache. |
+| Key | Default | Settings UI | Meaning |
+| --- | --- | --- | --- |
+| `enabled` | `true` | Yes | Master switch. `false` keeps the UI but makes no model calls. |
+| `provider` / `model` | `deepseek-official` / `deepseek-flash` | Yes | Route used for summarizing (DeepSeek-V4.1-Flash). |
+| `maxInputChars` | `12000` | Yes (100–200000) | Reasoning is clamped head+tail beyond this many characters. |
+| `maxOutputTokens` | `2000` | Yes (50–32768) | Total completion budget. |
+| `timeoutMs` | `25000` | Yes (1000–300000) | Per-call timeout. |
+| `minChars` | `160` | Yes (160–100000) | Steps shorter than this are not summarized; 160 is the enforced floor. |
+| `maxCallsPerSession` / `maxCallsTotal` | `300` / `600` | Yes (0–10000 / 0–100000) | Hard cost ceilings; 0 disables calls. |
+| `cacheFile` | `~/.dsh/storages/think-summary-en/cache.json` | No (profile file only) | Persisted cache; read at startup. |
 
 The host automatically selects the configured model's lowest reasoning effort. On
 `deepseek-official/deepseek-flash` that is `off`, which keeps the summary call cheap and fast.
@@ -128,6 +148,9 @@ browser                                              host process
 - Summaries are keyed by a SHA-1 of the prompt version plus the clamped reasoning text, so
   identical text is never billed twice and stale Chinese summaries are not reused. The cache
   survives restarts.
+- Runtime preferences are declared as volatile fields in the exported `Config` schema. The
+  Settings page edits them through DSH's `configForms` service, and the host reads the current
+  values on every request so saved changes apply without restarting the plugin.
 - Any failure (no route, timeout, truncation, empty output) degrades to the original one-line
   excerpt. The plugin never makes the transcript worse than stock.
 
@@ -159,6 +182,9 @@ for ten minutes, so scrolling a row in and out does not re-hit the endpoint.
 
 - Targets Harness `^0.3.0-rc.2` on the `web` and `desktop` profiles. The bundle installs and
   boots on a clean `0.3.0-rc.2` web profile, and its client bundle is served by the web shell.
+- The **Think Summary** Settings section and the Plugins page **Configure** form were exercised
+  in a `0.3.0-rc.2` web profile: editing, validation, save, persistence to the profile patch,
+  and live host status updates all work.
 - Follows the DSH 0.3 Chat Node contract: reasoning rows register with the Turn-process
   disclosure through the slot-provided `useGroupAction` hook, image groups render through the
   `conversation.chat.message.images` slot when the slot supplies it, and interrupted steps show
@@ -173,6 +199,8 @@ for ten minutes, so scrolling a row in and out does not re-hit the endpoint.
   traces; UI labels and documentation are English.
 - **File mentions** (`@path`) inside assistant text render as plain text for now.
 - **History is not fully backfilled** (3-hour window) to keep costs predictable.
+- **Cache path is boot-time configuration.** Change `cacheFile` in `cordis.patch.yml` rather
+  than in the Settings page; runtime fields update live without a restart.
 - Tool calls are still rendered by Harness itself; only `assistant-step` nodes are shadowed.
 
 ## Troubleshooting
@@ -188,6 +216,8 @@ for ten minutes, so scrolling a row in and out does not re-hit the endpoint.
 ## Development
 
 ```bash
+node --version                 # Node 22 or 24 recommended
+npm ci
 node --check index.js
 node --check client.js
 npm test
@@ -195,8 +225,9 @@ npm pack --dry-run
 ```
 
 The host half is a Cordis plugin (`apply(ctx, config)`); the client half is an ESM module
-registered through `window.__ModuleLoader__.load`. CI runs syntax checks, unit tests, and a
-pack check on Node 22 and 24.
+registered through `window.__ModuleLoader__.load`. The host exports a Schemastery `Config`
+schema whose volatile fields back the Settings form. CI runs dependency install, syntax checks,
+unit tests, and a pack check on Node 22 and 24.
 
 ## License and attribution
 
