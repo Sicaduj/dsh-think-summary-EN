@@ -44,14 +44,24 @@ window.__ModuleLoader__.load({
     /** Summarize only recent steps: opening an old session must not trigger a costly backfill. */
     const RECENT_MS = 3 * 60 * 60 * 1000;
     /**
-     * Sliding-window rate limit: at most RATE_LIMIT requests per window.
+     * Sliding-window rate limit: at most `rateLimit` requests per `rateWindowMs`.
      * A lifetime page cap would eventually exhaust a desktop window that stays
-     * open all day; a sliding window recovers automatically.
+     * open all day; a sliding window recovers automatically. The live values
+     * follow the host Config through the shared settings form.
      */
-    const RATE_WINDOW_MS = 10 * 60 * 1000;
-    const RATE_LIMIT = 60;
-    /** How long to wait before retrying after the rate limiter pauses a row. */
-    const RATE_RETRY_MS = 60 * 1000;
+    const RATE_DEFAULTS = { rateLimit: 60, rateWindowMs: 10 * 60 * 1000, rateRetryMs: 60 * 1000 };
+    const rateSettings = { ...RATE_DEFAULTS };
+    function boundedInt(value, fallback, min, max) {
+      const number = typeof value === 'number' ? value : Number(value);
+      if (!Number.isFinite(number)) return fallback;
+      return Math.min(max, Math.max(min, Math.floor(number)));
+    }
+    function syncRateSettings(value) {
+      const source = value !== null && typeof value === 'object' ? value : {};
+      rateSettings.rateLimit = boundedInt(source.rateLimit, RATE_DEFAULTS.rateLimit, 1, 10000);
+      rateSettings.rateWindowMs = boundedInt(source.rateWindowMs, RATE_DEFAULTS.rateWindowMs, 1000, 3600000);
+      rateSettings.rateRetryMs = boundedInt(source.rateRetryMs, RATE_DEFAULTS.rateRetryMs, 1000, 600000);
+    }
     /** After the host explicitly skips a step (budget/disabled), do not retry it for this long. */
     const SUPPRESS_TTL = 10 * 60 * 1000;
     /** Maximum simultaneous requests. */
@@ -114,6 +124,38 @@ window.__ModuleLoader__.load({
         min: 160,
         max: 100000,
       },
+      maxProgressChars: {
+        kind: 'number',
+        label: 'Maximum summary characters',
+        hint: 'Progress summaries longer than this are trimmed at a word boundary with an ellipsis. Default: 240.',
+        default: '240',
+        min: 40,
+        max: 4000,
+      },
+      rateLimit: {
+        kind: 'number',
+        label: 'Requests per rate window',
+        hint: 'Maximum summary requests the browser may send in one sliding rate window. Default: 60.',
+        default: '60',
+        min: 1,
+        max: 10000,
+      },
+      rateWindowMs: {
+        kind: 'number',
+        label: 'Rate window (ms)',
+        hint: 'Length of the client-side sliding rate window in milliseconds. Default: 600000 (10 minutes).',
+        default: '600000',
+        min: 1000,
+        max: 3600000,
+      },
+      rateRetryMs: {
+        kind: 'number',
+        label: 'Paused retry interval (ms)',
+        hint: 'How long a rate-limited row waits before retrying, in milliseconds. Default: 60000 (1 minute).',
+        default: '60000',
+        min: 1000,
+        max: 600000,
+      },
       timeoutMs: {
         kind: 'number',
         label: 'Timeout (ms)',
@@ -142,8 +184,9 @@ window.__ModuleLoader__.load({
 
     const SETTINGS_GROUPS = [
       { title: 'Summary generation', fields: ['enabled', 'provider', 'model'] },
-      { title: 'Input and output', fields: ['maxInputChars', 'maxOutputTokens', 'minChars'] },
+      { title: 'Input and output', fields: ['maxInputChars', 'maxOutputTokens', 'minChars', 'maxProgressChars'] },
       { title: 'Costs and reliability', fields: ['timeoutMs', 'maxCallsPerSession', 'maxCallsTotal'] },
+      { title: 'Rate limiting', fields: ['rateLimit', 'rateWindowMs', 'rateRetryMs'] },
     ];
 
     /* ------------------------------------------------------------------ *
@@ -242,8 +285,8 @@ window.__ModuleLoader__.load({
     /** Sliding-window limit: when full, skip this request without queueing or counting a failure. */
     function takeRateSlot() {
       const now = Date.now();
-      while (requestTimes.length > 0 && now - requestTimes[0] >= RATE_WINDOW_MS) requestTimes.shift();
-      if (requestTimes.length >= RATE_LIMIT) return false;
+      while (requestTimes.length > 0 && now - requestTimes[0] >= rateSettings.rateWindowMs) requestTimes.shift();
+      if (requestTimes.length >= rateSettings.rateLimit) return false;
       requestTimes.push(now);
       return true;
     }
@@ -471,7 +514,9 @@ window.__ModuleLoader__.load({
             // Rate limiting is a temporary pause, not a failure: mark it paused and retry later.
             if (message === 'rate-limited') {
               setState({ status: 'paused', bullets: null, reason: message });
-              retry = setTimeout(() => { if (alive) setAttempt((value) => value + 1); }, RATE_RETRY_MS);
+              retry = setTimeout(() => { if (alive) setAttempt((value) => value + 1); }, rateSettings.rateRetryMs);
+              // In Node test realms a pending retry timer would keep the process alive.
+              if (retry !== null && typeof retry.unref === 'function') retry.unref();
             } else {
               setState({ status: 'error', bullets: null });
             }
@@ -1035,6 +1080,21 @@ window.__ModuleLoader__.load({
           && typeof ctx.configForms.get === 'function'
           ? ctx.configForms.get(SETTINGS_ID)
           : undefined;
+        if (configForm !== undefined && configForm !== null
+          && typeof configForm.getSnapshot === 'function') {
+          const syncFromSnapshot = () => {
+            try {
+              const snapshot = configForm.getSnapshot();
+              if (snapshot !== null && snapshot !== undefined && snapshot.status === 'ready') {
+                syncRateSettings(snapshot.value);
+              }
+            } catch { /* Keep the defaults when the settings form is unavailable. */ }
+          };
+          syncFromSnapshot();
+          if (typeof configForm.subscribe === 'function') {
+            try { configForm.subscribe(syncFromSnapshot); } catch { /* Live sync is optional. */ }
+          }
+        }
         try {
           ctx.slots.inject('settings.section', () => ctx.slots.register({
             name: 'settings.section',

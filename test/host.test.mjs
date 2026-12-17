@@ -142,6 +142,10 @@ test('uses the official DeepSeek Flash defaults and an English progress prompt',
     assert.equal(statusResponse.json.provider, 'deepseek-official');
     assert.equal(statusResponse.json.model, 'deepseek-flash');
     assert.equal(statusResponse.json.maxInputChars, 12000);
+    assert.equal(statusResponse.json.maxProgressChars, 240);
+    assert.equal(statusResponse.json.rateLimit, 60);
+    assert.equal(statusResponse.json.rateWindowMs, 600000);
+    assert.equal(statusResponse.json.rateRetryMs, 60000);
   } finally {
     app.cleanup();
   }
@@ -154,6 +158,10 @@ test('bundle configuration declares the English plugin, DeepSeek Flash route, an
   assert.match(patch, /provider:\s*deepseek-official/);
   assert.match(patch, /model:\s*deepseek-flash/);
   assert.match(patch, /maxInputChars:\s*12000/);
+  assert.match(patch, /maxProgressChars:\s*240/);
+  assert.match(patch, /rateLimit:\s*60/);
+  assert.match(patch, /rateWindowMs:\s*600000/);
+  assert.match(patch, /rateRetryMs:\s*60000/);
 
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   assert.equal(pkg.name, 'dsh-think-summary-en');
@@ -174,13 +182,26 @@ test('Config schema exposes the defaults as volatile fields and rejects invalid 
   assert.equal(parsed.maxCallsPerSession.get(), 300);
   assert.equal(parsed.maxCallsTotal.get(), 600);
   assert.equal(parsed.minChars.get(), 160);
+  assert.equal(parsed.maxProgressChars.get(), 240);
+  assert.equal(parsed.rateLimit.get(), 60);
+  assert.equal(parsed.rateWindowMs.get(), 600000);
+  assert.equal(parsed.rateRetryMs.get(), 60000);
   // cacheFile stays a plain boot-time value and is not an editable volatile field.
   assert.equal(parsed.cacheFile, '');
   assert.throws(() => Config({ maxInputChars: 5 }), /maxInputChars/);
   assert.throws(() => Config({ timeoutMs: 10 }), /timeoutMs/);
   assert.throws(() => Config({ provider: '' }), /provider/);
   assert.throws(() => Config({ minChars: 100 }), /minChars/);
+  assert.throws(() => Config({ maxProgressChars: 10 }), /maxProgressChars/);
+  assert.throws(() => Config({ maxProgressChars: 5000 }), /maxProgressChars/);
+  assert.throws(() => Config({ rateLimit: 0 }), /rateLimit/);
+  assert.throws(() => Config({ rateWindowMs: 500 }), /rateWindowMs/);
+  assert.throws(() => Config({ rateRetryMs: 5000000 }), /rateRetryMs/);
   assert.equal(Config({ minChars: 300 }).minChars.get(), 300);
+  assert.equal(Config({ maxProgressChars: 600 }).maxProgressChars.get(), 600);
+  assert.equal(Config({ rateLimit: 120 }).rateLimit.get(), 120);
+  assert.equal(Config({ rateWindowMs: 300000 }).rateWindowMs.get(), 300000);
+  assert.equal(Config({ rateRetryMs: 30000 }).rateRetryMs.get(), 30000);
   const custom = Config({ provider: 'custom-route', model: 'custom-model', maxInputChars: 8000 });
   assert.equal(custom.provider.get(), 'custom-route');
   assert.equal(custom.model.get(), 'custom-model');
@@ -283,6 +304,33 @@ test('overlong progress text is capped at 240 characters on a word boundary', as
     const finalWord = json.bullets[0].slice(0, -1).trimEnd().split(/\s+/).at(-1);
     const sourceWords = longAnswer.replace(/[.,]/g, ' ').split(/\s+/);
     assert.ok(sourceWords.includes(finalWord), `expected whole word before ellipsis, got "${finalWord}"`);
+  } finally {
+    app.cleanup();
+  }
+});
+
+test('maxProgressChars controls the cap and takes effect live without dropping cached shorter summaries', async () => {
+  const longAnswer = 'I reviewed the cache and quota logic, and confirmed the retry path needs a wider sliding window so a long-running desktop session can recover without getting stuck. I will adjust that window now, update the documentation, and rerun the complete unit suite before I open the pull request for review.';
+  assert.ok(longAnswer.length > 240 && longAnswer.length <= 300);
+  const state = { maxProgressChars: 240, minChars: 10 };
+  const live = {};
+  for (const key of Object.keys(state)) live[key] = { get: () => state[key] };
+  const app = createApp({ config: live, response: longAnswer });
+  try {
+    const body = { sessionId: 'live-cap', text: 'I reviewed the cache and quota logic and found that the retry path needs a wider sliding window.' };
+    const capped = await request(app.handler, { body });
+    assert.ok(capped.json.bullets[0].length <= 240);
+    assert.ok(capped.json.bullets[0].endsWith('…'));
+    assert.match(app.calls.requests[0].system, /within 240 characters/);
+
+    state.maxProgressChars = 300;
+    const widened = await request(app.handler, { body });
+    assert.equal(widened.json.cached, false, 'a changed cap skips the default-length cache entry');
+    assert.equal(widened.json.bullets[0], longAnswer);
+    assert.match(app.calls.requests.at(-1).system, /within 300 characters/);
+
+    const status = await request(app.handler, { method: 'GET', path: '/dsh-think-summary/status' });
+    assert.equal(status.json.maxProgressChars, 300);
   } finally {
     app.cleanup();
   }

@@ -53,6 +53,12 @@ const DEFAULTS = {
   maxCallsTotal: 600,
   // Traces shorter than this are not worth summarizing.
   minChars: 160,
+  // Maximum characters of progress text returned to the client.
+  maxProgressChars: MAX_PROGRESS_CHARS,
+  // Client-side sliding-window rate limit (per browser page).
+  rateLimit: 60,
+  rateWindowMs: 10 * 60 * 1000,
+  rateRetryMs: 60 * 1000,
   // Disk cache location (empty string means memory only).
   cacheFile: '',
 };
@@ -119,23 +125,59 @@ export const Config = Schema.object({
     .default(DEFAULTS.minChars)
     .description('Reasoning traces shorter than this are not summarized. Minimum and default: 160.')
     .volatile(),
+  maxProgressChars: Schema.number()
+    .min(40)
+    .max(4000)
+    .step(1)
+    .default(DEFAULTS.maxProgressChars)
+    .description('Maximum characters in a returned progress summary; longer output is trimmed at a word boundary with an ellipsis.')
+    .volatile(),
+  rateLimit: Schema.number()
+    .min(1)
+    .max(10000)
+    .step(1)
+    .default(DEFAULTS.rateLimit)
+    .description('Maximum summary requests the browser may send in one sliding rate window. Default: 60.')
+    .volatile(),
+  rateWindowMs: Schema.number()
+    .min(1000)
+    .max(3600000)
+    .step(1)
+    .default(DEFAULTS.rateWindowMs)
+    .description('Length of the client-side sliding rate window in milliseconds. Default: 600000 (10 minutes).')
+    .volatile(),
+  rateRetryMs: Schema.number()
+    .min(1000)
+    .max(600000)
+    .step(1)
+    .default(DEFAULTS.rateRetryMs)
+    .description('How long a rate-limited row waits before retrying, in milliseconds. Default: 60000 (1 minute).')
+    .volatile(),
   cacheFile: Schema.string()
     .default(DEFAULTS.cacheFile)
     .description('Optional boot-time cache file path. Empty uses ~/.dsh/storages/think-summary-en/cache.json.'),
 });
 
-const SYSTEM_PROMPT = [
-  'You are the progress narrator for a coding-assistant conversation.',
-  'The input is one step of the assistant\'s internal reasoning trace, written in English and possibly containing code snippets.',
-  'Task: write 1-2 natural English sentences of progress, as a colleague would speak: first say what you finished or saw, then what you found and what you will do next.',
-  'Requirements:',
-  '- Use at most 45 words and at most two sentences.',
-  '- Report progress, not a checklist of conclusions. Connect the thoughts naturally, for example: "I checked the event order and found the stall is in memory extraction, so I will add a timeout next."',
-  '- Do not repeat tool names, paste code, use bullet points, Markdown, or headings.',
-  '- Output only the progress sentence(s), with no explanation, preamble, or label.',
-  '- Example: I finished reading both halves of the plugin, confirmed summaries use the local endpoint, and will update the client quota logic next.',
-  '- Example: The tests pass, but the failure fallback is not covered yet, so I plan to add a case that skips the budget check.',
-].join('\n');
+/** Bound a configured progress length to a safe positive integer. */
+function progressLimit(value) {
+  const number = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(number) && number >= 1 ? Math.floor(number) : MAX_PROGRESS_CHARS;
+}
+
+function systemPrompt(maxChars) {
+  return [
+    'You are the progress narrator for a coding-assistant conversation.',
+    'The input is one step of the assistant\'s internal reasoning trace, written in English and possibly containing code snippets.',
+    'Task: write 1-2 natural English sentences of progress, as a colleague would speak: first say what you finished or saw, then what you found and what you will do next.',
+    'Requirements:',
+    `- Use at most two sentences and keep the summary within ${maxChars} characters.`,
+    '- Report progress, not a checklist of conclusions. Connect the thoughts naturally, for example: "I checked the event order and found the stall is in memory extraction, so I will add a timeout next."',
+    '- Do not repeat tool names, paste code, use bullet points, Markdown, or headings.',
+    '- Output only the progress sentence(s), with no explanation, preamble, or label.',
+    '- Example: I finished reading both halves of the plugin, confirmed summaries use the local endpoint, and will update the client quota logic next.',
+    '- Example: The tests pass, but the failure fallback is not covered yet, so I plan to add a case that skips the budget check.',
+  ].join('\n');
+}
 
 /** Prompt/cache schema version: bump whenever the prompt or output format changes. */
 const PROMPT_VERSION = 'progress-en-v1';
@@ -166,9 +208,15 @@ function clampText(text, max) {
   return `${text.slice(0, head)}${marker}${text.slice(-tail)}`;
 }
 
-/** Cache key: mixes in the prompt version so old formats never collide. */
-function cacheKey(text) {
-  return createHash('sha1').update(PROMPT_VERSION).update('\n').update(text).digest('hex');
+/**
+ * Cache key: mixes in the prompt version so old formats never collide. A
+ * non-default progress cap is part of the key so changing it invalidates the
+ * previously trimmed summary for the same text without discarding default ones.
+ */
+function cacheKey(text, maxChars = MAX_PROGRESS_CHARS) {
+  const hash = createHash('sha1').update(PROMPT_VERSION).update('\n');
+  if (maxChars !== MAX_PROGRESS_CHARS) hash.update(`max-progress-chars:${maxChars}\n`);
+  return hash.update(text).digest('hex');
 }
 
 const ABBREVIATIONS = new Set([
@@ -228,7 +276,7 @@ function trimToWordBoundary(text, max) {
  * bold markers, code fences, and a leading "Progress:" label. Returns an array
  * to stay compatible with the client's bullet list rendering.
  */
-function parseProgress(output) {
+function parseProgress(output, maxChars = MAX_PROGRESS_CHARS) {
   const lines = String(output)
     .replace(/```[^\n]*\n?/gu, '')
     .replace(/```/gu, '')
@@ -247,7 +295,7 @@ function parseProgress(output) {
   const sentences = splitSentences(joined);
   if (sentences.length === 0) return [];
   const firstTwo = sentences.slice(0, 2);
-  const picked = trimToWordBoundary(firstTwo.join(' ').trim(), MAX_PROGRESS_CHARS);
+  const picked = trimToWordBoundary(firstTwo.join(' ').trim(), progressLimit(maxChars));
   return picked === '' ? [] : [picked];
 }
 
@@ -365,7 +413,8 @@ export function apply(ctx, config = {}) {
     }
 
     return async function summarize(text, sessionId) {
-      const fingerprint = cacheKey(text);
+      const maxChars = progressLimit(option('maxProgressChars'));
+      const fingerprint = cacheKey(text, maxChars);
       const cached = cache.get(fingerprint);
       if (cached !== undefined) return { bullets: cached, cached: true };
 
@@ -397,7 +446,7 @@ export function apply(ctx, config = {}) {
             ...call.config,
             // Some routed providers require a session identifier on the request.
             ...(typeof sessionId === 'string' && sessionId !== '' ? { sessionId } : {}),
-            system: SYSTEM_PROMPT,
+            system: systemPrompt(maxChars),
             messages: [{
               role: 'user',
               content: [{ type: 'text', text: `Reasoning trace:\n\n${text}` }],
@@ -411,7 +460,7 @@ export function apply(ctx, config = {}) {
           }
           const failure = finishError(finish);
           if (failure !== undefined) throw new Error(failure);
-          const bullets = parseProgress(output);
+          const bullets = parseProgress(output, maxChars);
           if (bullets.length === 0) throw new Error('The model returned no usable progress sentence');
           cache.set(fingerprint, bullets);
           persist();
@@ -476,6 +525,10 @@ export function apply(ctx, config = {}) {
           provider: option('provider'),
           model: option('model'),
           maxInputChars: option('maxInputChars'),
+          maxProgressChars: option('maxProgressChars'),
+          rateLimit: option('rateLimit'),
+          rateWindowMs: option('rateWindowMs'),
+          rateRetryMs: option('rateRetryMs'),
           cached: cache.size,
           calls: [...calls.values()].reduce((a, b) => a + b, 0),
         };
@@ -491,7 +544,8 @@ export function apply(ctx, config = {}) {
         if (totalCalls >= option('maxCallsTotal')) return { skipped: 'budget-total' };
 
         const clamped = clampText(text, option('maxInputChars'));
-        const fingerprint = cacheKey(clamped);
+        const maxChars = progressLimit(option('maxProgressChars'));
+        const fingerprint = cacheKey(clamped, maxChars);
         if (!cache.has(fingerprint)) {
           calls.set(sessionId, used + 1);
           totalCalls += 1;

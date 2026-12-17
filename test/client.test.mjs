@@ -179,6 +179,10 @@ const DEFAULT_SETTINGS_VALUE = {
   maxCallsPerSession: 300,
   maxCallsTotal: 600,
   minChars: 160,
+  maxProgressChars: 240,
+  rateLimit: 60,
+  rateWindowMs: 600000,
+  rateRetryMs: 60000,
   cacheFile: '',
 };
 
@@ -437,15 +441,23 @@ test('registers a Think Summary settings section with English fields and default
   await new Promise((resolve) => setTimeout(resolve, 0));
   const tree = renderer.render();
   const text = collectText(tree);
-  for (const expected of ['Think Summary', 'Summary generation', 'Provider', 'Model', 'Input and output', 'Costs and reliability', 'Save changes', 'Discard']) {
-    assert.match(text, new RegExp(expected));
+  for (const expected of ['Think Summary', 'Summary generation', 'Provider', 'Model', 'Input and output', 'Costs and reliability', 'Rate limiting', 'Maximum summary characters', 'Requests per rate window', 'Rate window (ms)', 'Paused retry interval (ms)', 'Save changes', 'Discard']) {
+    assert.match(text, new RegExp(expected.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   }
   const provider = findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-provider');
   const model = findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-model');
   const maxInput = findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-maxInputChars');
+  const maxProgress = findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-maxProgressChars');
+  const rateLimit = findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-rateLimit');
+  const rateWindow = findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-rateWindowMs');
+  const rateRetry = findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-rateRetryMs');
   assert.equal(provider.props.value, 'deepseek-official');
   assert.equal(model.props.value, 'deepseek-flash');
   assert.equal(maxInput.props.value, '12000');
+  assert.equal(maxProgress.props.value, '240');
+  assert.equal(rateLimit.props.value, '60');
+  assert.equal(rateWindow.props.value, '600000');
+  assert.equal(rateRetry.props.value, '60000');
   const saveButton = findNode(tree, (node) => node.tag === 'button' && collectText(node) === 'Save changes');
   assert.equal(saveButton.props.disabled, true, 'save is disabled until a field changes');
 });
@@ -515,6 +527,98 @@ test('minChars below the enforced 160-character floor is rejected in the form an
   assert.match(collectText(tree), /Enter a whole number from 160 to 100000\./);
   assert.equal(findNode(tree, (node) => node.tag === 'button' && collectText(node) === 'Save changes').props.disabled, true);
   assert.equal(client.configForm.mutateCalls.length, 0);
+});
+
+test('maxProgressChars is editable, saved as a number, and validated', async () => {
+  const client = loadClient();
+  const renderer = client.mountSettings();
+  renderer.render();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  let tree = renderer.render();
+  let field = findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-maxProgressChars');
+  field.props.onChange({ target: { value: '10' } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  tree = renderer.render();
+  assert.match(collectText(tree), /Enter a whole number from 40 to 4000\./);
+  assert.equal(findNode(tree, (node) => node.tag === 'button' && collectText(node) === 'Save changes').props.disabled, true);
+  assert.equal(client.configForm.mutateCalls.length, 0);
+
+  field = findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-maxProgressChars');
+  field.props.onChange({ target: { value: '600' } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  tree = renderer.render();
+  const saveButton = findNode(tree, (node) => node.tag === 'button' && collectText(node) === 'Save changes');
+  assert.equal(saveButton.props.disabled, false);
+  saveButton.props.onClick();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  tree = renderer.render();
+  assert.equal(client.configForm.mutateCalls.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(client.configForm.mutateCalls[0])), {
+    ops: [{ op: 'set', path: ['maxProgressChars'], value: 600 }],
+    expectedRevision: 1,
+  });
+  assert.match(collectText(tree), /Settings saved\./);
+});
+
+test('rate-limit settings validate, save as numbers, and drive the client sliding window live', async () => {
+  const configForm = createFakeConfigForm({ ...DEFAULT_SETTINGS_VALUE, rateLimit: 1 });
+  const client = loadClient({ configForm });
+  const renderer = client.mountSettings();
+  renderer.render();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  let tree = renderer.render();
+  let field = findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-rateWindowMs');
+  field.props.onChange({ target: { value: '500' } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  tree = renderer.render();
+  assert.match(collectText(tree), /Enter a whole number from 1000 to 3600000\./);
+  assert.equal(findNode(tree, (node) => node.tag === 'button' && collectText(node) === 'Save changes').props.disabled, true);
+
+  field = findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-rateWindowMs');
+  field.props.onChange({ target: { value: '300000' } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  tree = renderer.render();
+  findNode(tree, (node) => node.tag === 'button' && collectText(node) === 'Save changes').props.onClick();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(JSON.parse(JSON.stringify(configForm.mutateCalls[0])), {
+    ops: [{ op: 'set', path: ['rateWindowMs'], value: 300000 }],
+    expectedRevision: 1,
+  });
+
+  // Two distinct settled steps with a one-request window: the second is rate-limited.
+  const pump = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  };
+  const first = client.mount(stepProps({ status: 'done' }));
+  first.render();
+  await pump();
+  assert.match(collectText(first.render()), /Progress/);
+  const secondProps = stepProps({ status: 'done' });
+  secondProps.node.data.blocks = [{ kind: 'reasoning', text: `${LONG_REASONING} Another distinct settled step for the rate check.` }];
+  const second = client.mount(secondProps);
+  second.render();
+  await pump();
+  const paused = second.render();
+  assert.match(collectText(paused), /Summary paused/);
+  const pausedHead = findNode(paused, (node) => node.tag === 'button' && node.props.className === 'ts-head');
+  assert.equal(pausedHead.props.title, 'Requests are too frequent; this resumes automatically when the rate window slides.');
+
+  // Raising the live rate limit through the settings snapshot admits the next distinct step.
+  configForm.setSnapshot({
+    ...configForm.getSnapshot(),
+    value: { ...configForm.getSnapshot().value, rateLimit: 2, rateWindowMs: 300000 },
+    revision: configForm.getSnapshot().revision + 1,
+  });
+  await pump();
+  const thirdProps = stepProps({ status: 'done' });
+  thirdProps.node.data.blocks = [{ kind: 'reasoning', text: `${LONG_REASONING} A third distinct settled step above the raised limit.` }];
+  const third = client.mount(thirdProps);
+  third.render();
+  await pump();
+  assert.match(collectText(third.render()), /Progress/);
 });
 
 test('concurrent external settings update is reported as a conflict and does not revert it', async () => {
