@@ -1,36 +1,39 @@
 /**
- * dsh-think-summary · Client 半部
+ * dsh-think-summary-en · Client half
  *
- * 形态：官方 Client 模块（window.__ModuleLoader__.load + lazy factory）。
+ * Form: official Client module (window.__ModuleLoader__.load + lazy factory).
  *
- * 做两件事：
- *   1. 遮蔽 `conversation.chat.node` 的 `assistant-step` 渲染器（priority -1），
- *      只重写「思考」这一行：折叠态显示模型生成的要点，展开仍看原文。
- *   2. 每步结束时把该步思考文本 POST 给宿主端点做摘要，本地按内容指纹缓存。
+ * It does two things:
+ *   1. Shadows the `assistant-step` renderer in `conversation.chat.node`
+ *      (priority -1), rewriting only the "Thinking" row: the collapsed state
+ *      shows the model's progress summary, while expanding keeps the raw text.
+ *   2. When a step settles, POSTs its reasoning text to the host endpoint for
+ *      summarization and caches the result locally by content fingerprint.
  *
- * 渲染口径与出厂 AssistantMarkdown 对齐：
- *   - groupPart === 'reasoning' 只渲染 reasoning 块；
- *   - groupPart === 'response' 跳过 reasoning 块；
- *   - text → MarkdownText，image → renderMessageImages，tool-call 由独立节点渲染。
+ * Rendering matches the shipped AssistantMarkdown:
+ *   - groupPart === 'reasoning' renders only reasoning blocks;
+ *   - groupPart === 'response' skips reasoning blocks;
+ *   - text -> MarkdownText, image -> renderMessageImages, tool-call stays separate.
  *
- * 渲染器骨架参考了 MIT 许可的 dsh-thinking-panel（Fo-Rimuru）在 DSH 0.2.2-rc.1
- * 上的实测结论（owner props / hookContext / priority 竞争规则），已按本插件需要重写。
+ * The renderer skeleton follows the MIT-licensed dsh-thinking-panel (Fo-Rimuru)
+ * findings on DSH 0.2.2-rc.1 (owner props / hookContext / priority rules),
+ * rewritten for this plugin and migrated to the DSH 0.3 Chat Node contract.
  */
 
 window.__ModuleLoader__.load({
-  id: '@drifter-yh/dsh-think-summary',
+  id: 'dsh-think-summary-en',
 
   factory(require) {
     const React = require('react');
     const h = React.createElement;
 
     let primitives = null;
-    try { primitives = require('@deepseek-ai/dsh-client-ui-primitives'); } catch { /* 降级为纯文本 */ }
+    try { primitives = require('@deepseek-ai/dsh-client-ui-primitives'); } catch { /* Fall back to plain text. */ }
     const MarkdownText = primitives && primitives.MarkdownText ? primitives.MarkdownText : null;
 
     const ROUTE = 'dsh-think-summary';
     const MIN_CHARS = 160;
-    /** 应急开关：localStorage 里设 'dsh-think-summary.enabled' = 'false' 即可让本页不再请求摘要。 */
+    /** Emergency switch: set localStorage 'dsh-think-summary.enabled' to 'false' to disable requests on this page. */
     const LOCAL_DISABLED = (() => {
       try {
         return typeof window !== 'undefined' && window.localStorage
@@ -38,31 +41,31 @@ window.__ModuleLoader__.load({
           : false;
       } catch { return false; }
     })();
-    /** 只给「最近」的步骤做摘要：打开历史会话时不做全量回填，免得白花钱。 */
+    /** Summarize only recent steps: opening an old session must not trigger a costly backfill. */
     const RECENT_MS = 3 * 60 * 60 * 1000;
     /**
-     * 滑动窗口限速：窗口内最多 RATE_LIMIT 次请求。
-     * 不用「单页生命周期总数」是因为桌面窗口常开一整天，总数上限会用光且再也恢复不了；
-     * 窗口滑过去就自动恢复，既不会饿死，也不会无限打。
+     * Sliding-window rate limit: at most RATE_LIMIT requests per window.
+     * A lifetime page cap would eventually exhaust a desktop window that stays
+     * open all day; a sliding window recovers automatically.
      */
     const RATE_WINDOW_MS = 10 * 60 * 1000;
     const RATE_LIMIT = 60;
-    /** 被限速挡下后，隔多久自动再试一次。 */
+    /** How long to wait before retrying after the rate limiter pauses a row. */
     const RATE_RETRY_MS = 60 * 1000;
-    /** 宿主明确说「这段不做」（预算用尽/关闭）后，同样内容在这段时间内不再重试。 */
+    /** After the host explicitly skips a step (budget/disabled), do not retry it for this long. */
     const SUPPRESS_TTL = 10 * 60 * 1000;
-    /** 同时在飞的请求上限。 */
+    /** Maximum simultaneous requests. */
     const MAX_PARALLEL = 3;
-    /** 「摘要已暂停」的悬浮说明。 */
+    /** Tooltips for the "Summary paused" state. */
     const PAUSED_HINTS = {
-      'rate-limited': '请求太频繁，等窗口滑过去会自动恢复',
-      budget: '本会话的摘要次数已达上限',
-      'budget-total': '进程级摘要次数已达上限',
-      disabled: '摘要在宿主配置里已关闭',
+      'rate-limited': 'Requests are too frequent; this resumes automatically when the rate window slides.',
+      budget: 'This session has reached its summary call limit.',
+      'budget-total': 'This process has reached its total summary call limit.',
+      disabled: 'Summaries are disabled in the host configuration.',
     };
 
     /* ------------------------------------------------------------------ *
-     * 文本工具（与出厂 reasoning-text.js 同构）
+     * Text helpers (mirror the shipped reasoning-text.js)
      * ------------------------------------------------------------------ */
     function asText(value) {
       return typeof value === 'string' ? value : value === undefined || value === null ? '' : String(value);
@@ -114,7 +117,7 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** 32 位 FNV-1a：够做缓存键，不追求密码学强度。 */
+    /** 32-bit FNV-1a: sufficient as a cache key, not cryptographically strong. */
     function fingerprint(text) {
       let hash = 0x811c9dc5;
       for (let i = 0; i < text.length; i += 1) {
@@ -141,20 +144,20 @@ window.__ModuleLoader__.load({
     }
 
     /* ------------------------------------------------------------------ *
-     * 摘要获取（本地缓存 + 并发去重 + 滑动窗口限速）
+     * Summary fetching (local cache + request dedupe + sliding-window limit)
      * ------------------------------------------------------------------ */
-    const SUMMARY_CACHE = new Map();      // fingerprint -> bullets[]
+    const SUMMARY_CACHE = new Map();      // fingerprint -> progress sentences
     const SUMMARY_PENDING = new Map();    // fingerprint -> { refs, controller, promise }
-    const SUMMARY_FAILED = new Map();     // fingerprint -> timestamp（真失败，短期内不重试）
-    const SUMMARY_SUPPRESSED = new Map(); // fingerprint -> timestamp（宿主明确说「不做」）
-    const requestTimes = [];              // 滑动窗口内的请求时间戳
+    const SUMMARY_FAILED = new Map();     // fingerprint -> timestamp (real failure, retry later)
+    const SUMMARY_SUPPRESSED = new Map(); // fingerprint -> timestamp (host explicitly skipped it)
+    const requestTimes = [];              // request timestamps in the sliding window
     const FAILURE_TTL = 10 * 60 * 1000;
     let active = 0;
     const waiters = [];
     let consecutiveFailures = 0;
     let circuitOpenUntil = 0;
 
-    /** 滑动窗口限速：窗口内到顶就本次不发起（不排队、不计失败，窗口滑过自动恢复）。 */
+    /** Sliding-window limit: when full, skip this request without queueing or counting a failure. */
     function takeRateSlot() {
       const now = Date.now();
       while (requestTimes.length > 0 && now - requestTimes[0] >= RATE_WINDOW_MS) requestTimes.shift();
@@ -163,7 +166,7 @@ window.__ModuleLoader__.load({
       return true;
     }
 
-    /** 简单并发闸门：超出并发上限的请求排队，不并发打爆宿主。 */
+    /** Concurrency gate: excess requests wait so the host is not flooded. */
     function schedule(task) {
       return new Promise((resolve, reject) => {
         const run = () => {
@@ -180,15 +183,15 @@ window.__ModuleLoader__.load({
     }
 
     function abortError() {
-      try { return new DOMException('aborted', 'AbortError'); } catch { /* 老环境没有 DOMException */ }
+      try { return new DOMException('aborted', 'AbortError'); } catch { /* Older environments lack DOMException. */ }
       const error = new Error('aborted');
       error.name = 'AbortError';
       return error;
     }
 
     /**
-     * 关注者离开时递减引用；最后一个关注者离开才真正取消在途请求。
-     * 同一个指纹可能被多行/多次挂载共享，单独一行卸载不该掐断别人的请求。
+     * Each watcher leaving decrements the refcount; only the last one aborts
+     * the in-flight request. Rows sharing a fingerprint do not cancel each other.
      */
     function watchAbort(entry, signal) {
       if (signal === undefined || signal === null || typeof signal.addEventListener !== 'function') return () => {};
@@ -201,7 +204,7 @@ window.__ModuleLoader__.load({
       return () => { signal.removeEventListener('abort', onAbort); };
     }
 
-    /** 建一次在途请求；同一个指纹的所有调用方共享它。 */
+    /** Create one in-flight request, shared by every caller with the same fingerprint. */
     function createEntry(key, text, sessionId) {
       const controller = new AbortController();
       const entry = { refs: 0, controller, promise: null };
@@ -219,8 +222,8 @@ window.__ModuleLoader__.load({
             const bullets = Array.isArray(payload && payload.bullets) ? payload.bullets : null;
             if (bullets === null || bullets.length === 0) {
               const reason = payload && typeof payload.skipped === 'string' ? payload.skipped : 'empty';
-              if (reason === 'empty') throw new Error('模型没有产出可用的要点');
-              // 宿主已经明确「这段不做」：记下来，别让重新挂载反复打。
+              if (reason === 'empty') throw new Error('The model returned no usable summary.');
+              // The host explicitly skipped this step: remember it so remounts do not retry.
               SUMMARY_SUPPRESSED.set(key, Date.now());
               return { bullets: null, skipped: reason };
             }
@@ -232,7 +235,7 @@ window.__ModuleLoader__.load({
             return result;
           }, (error) => {
             const message = error && typeof error.message === 'string' ? error.message : '';
-            // 取消、限速、已抑制、已缓存失败、熔断：都不算真失败，不该把它们计进熔断。
+            // Abort, rate limit, suppression, cached failure, and open circuit are not real failures.
             const ignored = (error && error.name === 'AbortError')
               || message === 'suppressed'
               || message === 'rate-limited'
@@ -282,7 +285,7 @@ window.__ModuleLoader__.load({
     }
 
     /* ------------------------------------------------------------------ *
-     * 样式
+     * Styles
      * ------------------------------------------------------------------ */
     const CSS = `
 .ts-root{display:flex;flex-direction:column;gap:2px;margin:2px 0}
@@ -307,18 +310,18 @@ window.__ModuleLoader__.load({
 `;
 
     function ensureStyles() {
-      const id = '@drifter-yh/dsh-think-summary/style';
+      const id = 'dsh-think-summary-en/style';
       if (typeof document === 'undefined') return;
       if (document.querySelector(`style[data-plugin-css=${JSON.stringify(id)}]`) !== null) return;
       const tag = document.createElement('style');
-      tag.dataset.plugin = '@drifter-yh/dsh-think-summary';
+      tag.dataset.plugin = 'dsh-think-summary-en';
       tag.dataset.pluginCss = id;
       tag.textContent = CSS;
       document.head.appendChild(tag);
     }
 
     /* ------------------------------------------------------------------ *
-     * 思考行
+     * Thinking row
      * ------------------------------------------------------------------ */
     function RawReasoning(props) {
       const { text, running, t } = props;
@@ -333,7 +336,7 @@ window.__ModuleLoader__.load({
       const { text, running, sessionId, startedAt, t } = props;
       const [expanded, setExpanded] = React.useState(false);
       const [state, setState] = React.useState({ status: 'idle', bullets: null });
-      /** 被限速而暂停时，隔一阵自动重试；否则「暂停」会一直挂到重新挂载为止。 */
+      /** When paused by the rate limiter, retry later; otherwise pause would last until remount. */
       const [attempt, setAttempt] = React.useState(0);
 
       React.useEffect(() => {
@@ -356,7 +359,7 @@ window.__ModuleLoader__.load({
           (error) => {
             if (!alive) return;
             const message = error && typeof error.message === 'string' ? error.message : '';
-            // 限速是「暂时不做」，不是「做失败」：行内标为暂停，等下自动再试。
+            // Rate limiting is a temporary pause, not a failure: mark it paused and retry later.
             if (message === 'rate-limited') {
               setState({ status: 'paused', bullets: null, reason: message });
               retry = setTimeout(() => { if (alive) setAttempt((value) => value + 1); }, RATE_RETRY_MS);
@@ -379,15 +382,15 @@ window.__ModuleLoader__.load({
 
       const toggle = React.useCallback(() => setExpanded((value) => !value), []);
 
-      const meta = running ? '进行中'
-        : state.status === 'ok' ? '进度'
-        : state.status === 'loading' ? '整理中'
-        : state.status === 'paused' ? '摘要已暂停'
+      const meta = running ? 'In progress'
+        : state.status === 'ok' ? 'Progress'
+        : state.status === 'loading' ? 'Summarizing'
+        : state.status === 'paused' ? 'Summary paused'
         : '';
 
-      // 暂停时把原因挂在标题上，别让人对着「怎么没要点」猜。
+      // Attach the pause reason as a tooltip so the state is self-explanatory.
       const hint = state.status === 'paused'
-        ? (PAUSED_HINTS[state.reason] ?? '摘要暂时不可用，稍后自动恢复')
+        ? (PAUSED_HINTS[state.reason] ?? 'Summaries are temporarily unavailable and will recover automatically.')
         : '';
 
       const body = expanded
@@ -395,7 +398,7 @@ window.__ModuleLoader__.load({
         : state.status === 'ok'
           ? h('div', { className: 'ts-lines' }, state.bullets.map((line, index) => h('div', { key: index, className: 'ts-line' }, line)))
           : state.status === 'loading'
-            ? h('div', { className: 'ts-pending' }, preview === '' ? '正在整理这一步的进度…' : preview)
+            ? h('div', { className: 'ts-pending' }, preview === '' ? 'Summarizing this step…' : preview)
             : h('div', { className: 'ts-preview' }, preview);
 
       return h('div', { className: 'ts-root', 'data-think-summary': '' },
@@ -407,14 +410,14 @@ window.__ModuleLoader__.load({
           onClick: toggle,
         },
         h('span', { className: 'ts-chevron', 'aria-hidden': true }, expanded ? '▾' : '▸'),
-        h('span', { className: 'ts-title' }, '思考'),
+        h('span', { className: 'ts-title' }, 'Thinking'),
         meta === '' ? null : h('span', { className: 'ts-meta' }, meta),
         ),
         h('div', { className: 'ts-body' }, body));
     }
 
     /* ------------------------------------------------------------------ *
-     * 可搜索隐藏（复刻出厂 ProcessReasoning 语义）
+     * Searchable hiding (mirrors the shipped ProcessReasoning semantics)
      * ------------------------------------------------------------------ */
     function useSearchableHidden(hidden, reveal) {
       const ref = React.useRef(null);
@@ -456,17 +459,17 @@ window.__ModuleLoader__.load({
       return h('div', { ref, 'data-turn-process-inline': hidden || undefined }, children);
     }
 
-    /** Localized "stopped" marker; falls back to Chinese/English when `t` is absent. */
+    /** Localized "stopped" marker; falls back to English when `t` is absent. */
     function stoppedLabel(t) {
       try {
         const text = typeof t === 'function' ? t('message.stopped') : '';
         if (typeof text === 'string' && text !== '' && text !== 'message.stopped') return text;
       } catch { /* locale miss falls through */ }
-      return typeof navigator !== 'undefined' && /^zh/i.test(navigator.language || '') ? '已停止' : 'Stopped';
+      return 'Stopped';
     }
 
     /* ------------------------------------------------------------------ *
-     * assistant-step 渲染器
+     * assistant-step renderer
      * ------------------------------------------------------------------ */
     function AssistantStep(props) {
       const {
@@ -536,12 +539,12 @@ window.__ModuleLoader__.load({
             out.push(h(React.Fragment, { key: start }, typeof renderSlot === 'function'
               ? renderSlot('conversation.chat.message.images', { images, align: 'start', loadImage })
               : renderMessageImages({ images, align: 'start' })));
-          } catch { /* 图片渲染失败不影响文字 */ }
+      } catch { /* Image failures must not break text rendering. */ }
           continue;
         }
 
-        if (block.kind === 'tool-call') continue; // 工具调用由独立节点渲染
-        // 未知块：宁可少渲染，也不让整条消息崩掉。
+        if (block.kind === 'tool-call') continue; // Tool calls render in separate nodes.
+        // Unknown block kinds are skipped rather than crashing the message.
       }
 
       if (interrupted) {
@@ -552,7 +555,7 @@ window.__ModuleLoader__.load({
     }
 
     /* ------------------------------------------------------------------ *
-     * 兜底：渲染器出错时退化为纯文本，绝不让整条消息白屏
+     * Fallback: degrade to plain text if rendering throws so the message never goes blank.
      * ------------------------------------------------------------------ */
     function plainText(blocks, groupPart) {
       const list = Array.isArray(blocks) ? blocks : [];
@@ -570,7 +573,7 @@ window.__ModuleLoader__.load({
 
     const BoundaryBase = React.Component || React.PureComponent;
 
-    /** 基类存在时才定义边界类（类声明本身会在 extends undefined 时抛错）。 */
+    /** Define the error boundary only when a base class exists. */
     const StepBoundary = BoundaryBase === undefined ? undefined : class StepBoundary extends BoundaryBase {
       constructor(props) {
         super(props);
@@ -583,7 +586,7 @@ window.__ModuleLoader__.load({
 
       componentDidCatch(error) {
         try {
-          console.warn('[@drifter-yh/dsh-think-summary] assistant-step 渲染失败，已降级为纯文本：', error);
+          console.warn('[dsh-think-summary-en] assistant-step rendering failed; fell back to plain text:', error);
         } catch { /* ignore */ }
       }
 
@@ -594,14 +597,14 @@ window.__ModuleLoader__.load({
     };
 
     /* ------------------------------------------------------------------ *
-     * 插件注册
+     * Plugin registration
      * ------------------------------------------------------------------ */
     return {
       inject: ['slots'],
 
       apply(ctx) {
         if (typeof ctx.slots?.inject !== 'function' || typeof ctx.slots?.register !== 'function') {
-          console.warn('[@drifter-yh/dsh-think-summary] 缺少 slots 服务，插件不生效');
+          console.warn('[dsh-think-summary-en] Missing the slots service; plugin inactive.');
           return;
         }
         ensureStyles();
@@ -610,7 +613,7 @@ window.__ModuleLoader__.load({
           ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
             name: 'conversation.chat.node',
             key: 'assistant-step',
-            // 出厂占 priority 0，必须用更小的值才能遮蔽。
+            // The shipped renderer uses priority 0; a lower value shadows it.
             priority: -1,
             inject: (sessionId) => ({ thinkSummarySessionId: sessionId }),
           }, (slotProps) => (StepBoundary === undefined
@@ -620,7 +623,7 @@ window.__ModuleLoader__.load({
                 slotProps && slotProps.groupPart),
             }, h(AssistantStep, slotProps)))));
         } catch (error) {
-          console.warn('[@drifter-yh/dsh-think-summary] 遮蔽 assistant-step 失败，出厂渲染保持不变：',
+          console.warn('[dsh-think-summary-en] Failed to shadow assistant-step; the shipped renderer stays in place:',
             error && error.message ? error.message : String(error));
         }
       },

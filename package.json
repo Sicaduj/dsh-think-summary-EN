@@ -1,19 +1,16 @@
 {
-  "name": "@drifter-yh/dsh-think-summary",
-  "version": "0.3.0",
-  "description": "Codex-style thinking summaries for DeepSeek Harness: condense each reasoning step into 1-3 bullet points inline, keep the full chain one click away.",
-  "author": "DeepSeek Harness community contributors",
+  "name": "dsh-think-summary-en",
+  "version": "0.4.0",
+  "description": "English thinking summaries for DeepSeek Harness: condense each English reasoning step into 1-2 progress sentences inline, keeping the full chain one click away.",
+  "author": "DeepSeek Harness community contributors; English conversion by Sicaduj",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Drifter-yh/dsh-think-summary.git"
+    "url": "git+https://github.com/Sicaduj/dsh-think-summary-EN.git"
   },
-  "homepage": "https://github.com/Drifter-yh/dsh-think-summary#readme",
+  "homepage": "https://github.com/Sicaduj/dsh-think-summary-EN#readme",
   "bugs": {
-    "url": "https://github.com/Drifter-yh/dsh-think-summary/issues"
-  },
-  "publishConfig": {
-    "access": "public"
+    "url": "https://github.com/Sicaduj/dsh-think-summary-EN/issues"
   },
   "type": "module",
   "main": "index.js",
@@ -28,7 +25,6 @@
     "client.js",
     "cordis.patch.yml",
     "README.md",
-    "README.zh-CN.md",
     "LICENSE",
     "THIRD_PARTY_NOTICES.md",
     "CHANGELOG.md",
@@ -44,10 +40,10 @@
     "thinking",
     "chain-of-thought",
     "summary",
-    "codex"
+    "english"
   ],
   "engines": {
-    "dsh": "^0.3.0-rc.1"
+    "dsh": "^0.3.0-rc.2"
   },
   "dsh": {
     "bundle": {
@@ -64,7 +60,7 @@
       ]
     },
     "compatibility": {
-      "dsh": "^0.3.0-rc.1",
+      "dsh": "^0.3.0-rc.2",
       "profiles": [
         "web",
         "desktop"
