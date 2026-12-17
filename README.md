@@ -79,6 +79,7 @@ The page edits the live plugin configuration through DSH's shared configuration 
 - per-window summary request count, rate window length, and paused retry interval
 - per-call timeout
 - per-session and per-process call ceilings
+- summary typography: font family, font size, font weight, font style, and line height
 
 Only changed fields are written when you choose **Save changes**. Changes are validated in the
 browser and again by the host schema, apply immediately without restarting the plugin, and are
@@ -112,6 +113,11 @@ Use the Settings page above, or override values directly in your profile's `cord
     rateLimit: 60                     # browser requests allowed per rate window
     rateWindowMs: 600000              # sliding window length (10 minutes)
     rateRetryMs: 60000                # paused-row retry interval (1 minute)
+    summaryFontFamily: ''             # empty inherits the UI font; or e.g. 'Georgia, serif'
+    summaryFontSize: 13               # summary text size in pixels (9-48)
+    summaryFontWeight: '400'          # 300, 400, 500, 600, 700, or 800
+    summaryFontStyle: normal          # normal or italic
+    summaryLineHeight: 21             # summary line height in pixels (12-72)
 ```
 
 | Key | Default | Settings UI | Meaning |
@@ -127,7 +133,19 @@ Use the Settings page above, or override values directly in your profile's `cord
 | `rateWindowMs` | `600000` | Yes (1000–3600000) | Length of the client-side sliding rate window in milliseconds. |
 | `rateRetryMs` | `60000` | Yes (1000–600000) | Wait before a rate-limited row retries, in milliseconds. |
 | `maxCallsPerSession` / `maxCallsTotal` | `300` / `600` | Yes (0–10000 / 0–100000) | Hard cost ceilings; 0 disables calls. |
+| `summaryFontFamily` | `''` (inherit) | Yes (max 200 chars) | CSS `font-family` for the Thinking summary text. Empty inherits the UI font. |
+| `summaryFontSize` | `13` | Yes (9–48) | Summary text size in pixels. |
+| `summaryFontWeight` | `'400'` | Yes (300, 400, 500, 600, 700, 800) | Summary text weight. |
+| `summaryFontStyle` | `normal` | Yes (`normal`, `italic`) | Summary text style. |
+| `summaryLineHeight` | `21` | Yes (12–72) | Summary line height in pixels. |
 | `cacheFile` | `~/.dsh/storages/think-summary-en/cache.json` | No (profile file only) | Persisted cache; read at startup. |
+
+Typography settings affect only the summary text block under the Thinking heading, plus the
+collapsed fallback preview when no summary is available. The Thinking heading, status labels,
+and the expanded raw reasoning keep Harness's own styling. Leave **Summary font family** empty to
+inherit the UI font, or enter a CSS family list such as `Georgia, 'Times New Roman', serif`.
+The **Summary appearance** card includes a live preview block that uses the current unsaved
+draft values, so font family, size, weight, style, and line height can be checked before saving.
 
 The host automatically selects the configured model's lowest reasoning effort. On
 `deepseek-official/deepseek-flash` that is `off`, which keeps the summary call cheap and fast.

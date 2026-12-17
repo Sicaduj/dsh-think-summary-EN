@@ -62,6 +62,45 @@ window.__ModuleLoader__.load({
       rateSettings.rateWindowMs = boundedInt(source.rateWindowMs, RATE_DEFAULTS.rateWindowMs, 1000, 3600000);
       rateSettings.rateRetryMs = boundedInt(source.rateRetryMs, RATE_DEFAULTS.rateRetryMs, 1000, 600000);
     }
+    /** Typography for the summary text block only; the Thinking heading and raw reasoning keep their own styles. */
+    const APPEARANCE_DEFAULTS = {
+      summaryFontFamily: '',
+      summaryFontSize: 13,
+      summaryFontWeight: '400',
+      summaryFontStyle: 'normal',
+      summaryLineHeight: 21,
+    };
+    const FONT_WEIGHTS = new Set(['300', '400', '500', '600', '700', '800']);
+    const FONT_STYLES = new Set(['normal', 'italic']);
+    const appearanceSettings = { ...APPEARANCE_DEFAULTS };
+    function applyAppearanceSettings() {
+      const root = typeof document !== 'undefined' && document !== null ? document.documentElement : null;
+      const style = root !== null && root !== undefined ? root.style : null;
+      if (style === null || style === undefined || typeof style.setProperty !== 'function') return;
+      const family = appearanceSettings.summaryFontFamily;
+      if (family === '') {
+        if (typeof style.removeProperty === 'function') style.removeProperty('--ts-summary-font-family');
+      } else {
+        style.setProperty('--ts-summary-font-family', family);
+      }
+      style.setProperty('--ts-summary-font-size', `${appearanceSettings.summaryFontSize}px`);
+      style.setProperty('--ts-summary-font-weight', appearanceSettings.summaryFontWeight);
+      style.setProperty('--ts-summary-font-style', appearanceSettings.summaryFontStyle);
+      style.setProperty('--ts-summary-line-height', `${appearanceSettings.summaryLineHeight}px`);
+    }
+    function syncAppearanceSettings(value) {
+      const source = value !== null && typeof value === 'object' ? value : {};
+      const family = typeof source.summaryFontFamily === 'string' ? source.summaryFontFamily.trim().slice(0, 200) : '';
+      const weight = source.summaryFontWeight === undefined || source.summaryFontWeight === null
+        ? '' : String(source.summaryFontWeight);
+      const fontStyle = typeof source.summaryFontStyle === 'string' ? source.summaryFontStyle : '';
+      appearanceSettings.summaryFontFamily = family;
+      appearanceSettings.summaryFontSize = boundedInt(source.summaryFontSize, APPEARANCE_DEFAULTS.summaryFontSize, 9, 48);
+      appearanceSettings.summaryFontWeight = FONT_WEIGHTS.has(weight) ? weight : APPEARANCE_DEFAULTS.summaryFontWeight;
+      appearanceSettings.summaryFontStyle = FONT_STYLES.has(fontStyle) ? fontStyle : APPEARANCE_DEFAULTS.summaryFontStyle;
+      appearanceSettings.summaryLineHeight = boundedInt(source.summaryLineHeight, APPEARANCE_DEFAULTS.summaryLineHeight, 12, 72);
+      applyAppearanceSettings();
+    }
     /** After the host explicitly skips a step (budget/disabled), do not retry it for this long. */
     const SUPPRESS_TTL = 10 * 60 * 1000;
     /** Maximum simultaneous requests. */
@@ -180,10 +219,60 @@ window.__ModuleLoader__.load({
         min: 0,
         max: 100000,
       },
+      summaryFontFamily: {
+        kind: 'text',
+        label: 'Summary font family',
+        hint: 'CSS font family for the Thinking summary text, for example "Georgia, serif". Leave empty to inherit the UI font. Only the summary block changes; the heading and expanded raw reasoning keep their own styles.',
+        default: '',
+        placeholder: 'Inherit UI font',
+        optional: true,
+        maxLength: 200,
+      },
+      summaryFontSize: {
+        kind: 'number',
+        label: 'Summary font size (px)',
+        hint: 'Font size in pixels for the Thinking summary text. Default: 13.',
+        default: '13',
+        min: 9,
+        max: 48,
+      },
+      summaryFontWeight: {
+        kind: 'select',
+        label: 'Summary font weight',
+        hint: 'Weight of the Thinking summary text. Default: 400 (regular).',
+        default: '400',
+        options: [
+          { value: '300', label: '300 — Light' },
+          { value: '400', label: '400 — Regular' },
+          { value: '500', label: '500 — Medium' },
+          { value: '600', label: '600 — Semibold' },
+          { value: '700', label: '700 — Bold' },
+          { value: '800', label: '800 — Extra bold' },
+        ],
+      },
+      summaryFontStyle: {
+        kind: 'select',
+        label: 'Summary font style',
+        hint: 'Use normal or italic text for the Thinking summary. Default: normal.',
+        default: 'normal',
+        options: [
+          { value: 'normal', label: 'Normal' },
+          { value: 'italic', label: 'Italic' },
+        ],
+      },
+      summaryLineHeight: {
+        kind: 'number',
+        label: 'Summary line height (px)',
+        hint: 'Line height in pixels for the Thinking summary text. Default: 21.',
+        default: '21',
+        min: 12,
+        max: 72,
+      },
     };
 
     const SETTINGS_GROUPS = [
       { title: 'Summary generation', fields: ['enabled', 'provider', 'model'] },
+      { title: 'Summary appearance', fields: ['summaryFontFamily', 'summaryFontSize', 'summaryFontWeight', 'summaryFontStyle', 'summaryLineHeight'], preview: 'appearance' },
       { title: 'Input and output', fields: ['maxInputChars', 'maxOutputTokens', 'minChars', 'maxProgressChars'] },
       { title: 'Costs and reliability', fields: ['timeoutMs', 'maxCallsPerSession', 'maxCallsTotal'] },
       { title: 'Rate limiting', fields: ['rateLimit', 'rateWindowMs', 'rateRetryMs'] },
@@ -426,6 +515,9 @@ window.__ModuleLoader__.load({
   color:var(--dsw-alias-label-primary,#d6d6d6)}
 .ts-lines{display:flex;flex-direction:column;gap:2px}
 .ts-line{display:block}
+.ts-summary{font-family:var(--ts-summary-font-family,inherit);font-size:var(--ts-summary-font-size,13px);
+  font-weight:var(--ts-summary-font-weight,400);font-style:var(--ts-summary-font-style,normal);
+  line-height:var(--ts-summary-line-height,21px)}
 .ts-preview{opacity:.72;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .ts-pending{opacity:.6;font-style:italic}
 .ts-error{opacity:.5;font-size:12px}
@@ -451,6 +543,9 @@ window.__ModuleLoader__.load({
 .ts-settings-check{display:flex;align-items:flex-start;gap:10px;padding:12px 0}
 .ts-settings-checkbox{flex:none;width:16px;height:16px;margin:2px 0 0;accent-color:var(--dsw-alias-state-business-primary,#4d6bfe)}
 .ts-settings-check-copy{display:flex;flex-direction:column;gap:2px;min-width:0}
+.ts-appearance-preview{display:flex;flex-direction:column;gap:6px;min-width:0;padding:12px 0;border-bottom:0.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.16))}
+.ts-appearance-preview-card{min-width:0;padding:10px 12px;border:0.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.16));border-radius:var(--dsw-radius-md,8px);background:var(--dsw-alias-bg-layer-3,#1b1b1b);overflow:hidden}
+.ts-appearance-preview-text{display:block;overflow-wrap:anywhere;color:var(--dsw-alias-label-primary,#d6d6d6)}
 .ts-settings-notice{margin:0;font-size:12px;line-height:1.5;color:var(--dsw-alias-label-tertiary,#6f737a)}
 .ts-settings-footer{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-top:16px}
 .ts-settings-status{flex:1;min-width:160px;margin:0;font-size:12px;line-height:1.5;color:var(--dsw-alias-label-secondary,#8b8f96)}
@@ -550,10 +645,10 @@ window.__ModuleLoader__.load({
       const body = expanded
         ? h('div', { className: 'ts-raw' }, h(RawReasoning, { text, running, t }))
         : state.status === 'ok'
-          ? h('div', { className: 'ts-lines' }, state.bullets.map((line, index) => h('div', { key: index, className: 'ts-line' }, line)))
+          ? h('div', { className: 'ts-lines ts-summary' }, state.bullets.map((line, index) => h('div', { key: index, className: 'ts-line' }, line)))
           : state.status === 'loading'
             ? h('div', { className: 'ts-pending' }, preview === '' ? 'Summarizing this step…' : preview)
-            : h('div', { className: 'ts-preview' }, preview);
+            : h('div', { className: 'ts-preview ts-summary' }, preview);
 
       return h('div', { className: 'ts-root', 'data-think-summary': '' },
         h('button', {
@@ -777,8 +872,18 @@ window.__ModuleLoader__.load({
           continue;
         }
         const text = draft[key] === undefined || draft[key] === null ? '' : String(draft[key]).trim();
+        if (spec.kind === 'select') {
+          const allowed = spec.options.some((option) => option.value === text);
+          if (allowed) values[key] = text;
+          else errors[key] = `Choose ${spec.label.toLowerCase()}.`;
+          continue;
+        }
         if (spec.kind === 'text') {
-          if (text === '') errors[key] = `Enter ${spec.label.toLowerCase()}.`;
+          if (text === '' && spec.optional === true) values[key] = '';
+          else if (text === '') errors[key] = `Enter ${spec.label.toLowerCase()}.`;
+          else if (spec.maxLength !== undefined && text.length > spec.maxLength) {
+            errors[key] = `Enter at most ${spec.maxLength} characters.`;
+          }
           else values[key] = text;
           continue;
         }
@@ -794,6 +899,23 @@ window.__ModuleLoader__.load({
         values[key] = number;
       }
       return { values, errors, valid: Object.keys(errors).length === 0 };
+    }
+
+    const SUMMARY_PREVIEW_TEXT = 'I checked the settings form, found the summary styles update live, and will add a preview block before rerunning the tests.';
+
+    /** Inline style for the appearance preview; invalid draft values fall back to their defaults. */
+    function appearancePreviewStyle(draft) {
+      const checked = validateSettingsDraft(draft);
+      const pick = (key) => (checked.errors[key] === undefined ? checked.values[key] : APPEARANCE_DEFAULTS[key]);
+      const family = pick('summaryFontFamily');
+      const style = {
+        fontSize: `${pick('summaryFontSize')}px`,
+        fontWeight: pick('summaryFontWeight'),
+        fontStyle: pick('summaryFontStyle'),
+        lineHeight: `${pick('summaryLineHeight')}px`,
+      };
+      if (family !== '') style.fontFamily = family;
+      return style;
     }
 
     function ThinkSummarySettingsIcon(props) {
@@ -975,6 +1097,18 @@ window.__ModuleLoader__.load({
       }
       const disabled = !snapshot.writable || saving;
 
+      function renderAppearancePreview() {
+        return h('div', { className: 'ts-appearance-preview', 'data-think-summary-preview': '' },
+          h('span', { className: 'ts-settings-label' }, 'Preview'),
+          h('div', { className: 'ts-appearance-preview-card' },
+            h('div', {
+              className: 'ts-appearance-preview-text',
+              style: appearancePreviewStyle(draft),
+            }, SUMMARY_PREVIEW_TEXT)),
+          h('p', { className: 'ts-settings-hint' },
+            'Preview of the Thinking summary text using the current draft. Save changes to apply them in chat.'));
+      }
+
       function renderField(key) {
         const spec = SETTINGS_FIELDS[key];
         const id = `ts-setting-${key}`;
@@ -994,6 +1128,19 @@ window.__ModuleLoader__.load({
               h('p', { className: 'ts-settings-hint' }, spec.hint)));
         }
         const messageId = `${id}-message`;
+        if (spec.kind === 'select') {
+          return h('div', { key, className: 'ts-settings-field' },
+            h('label', { className: 'ts-settings-label', htmlFor: id }, spec.label),
+            h('select', {
+              id,
+              className: 'ts-settings-input',
+              value: draft[key],
+              disabled,
+              'aria-describedby': messageId,
+              onChange: (event) => edit(key, event.target.value),
+            }, spec.options.map((option) => h('option', { key: option.value, value: option.value }, option.label))),
+            h('p', { id: messageId, className: 'ts-settings-hint' }, spec.hint));
+        }
         return h('div', { key, className: 'ts-settings-field' },
           h('label', { className: 'ts-settings-label', htmlFor: id }, spec.label),
           h('input', {
@@ -1003,6 +1150,7 @@ window.__ModuleLoader__.load({
             ...(spec.kind === 'number' ? { inputMode: 'numeric' } : {}),
             value: draft[key],
             placeholder: spec.placeholder === undefined ? '' : spec.placeholder,
+            maxLength: spec.maxLength,
             disabled,
             'aria-invalid': error === undefined ? undefined : true,
             'aria-describedby': messageId,
@@ -1020,7 +1168,9 @@ window.__ModuleLoader__.load({
         ...SETTINGS_GROUPS.map((group) =>
           h('section', { key: group.title, className: 'ts-settings-group' },
             h('h4', { className: 'ts-settings-group-title' }, group.title),
-            h('div', { className: 'ts-settings-card' }, group.fields.map(renderField)))),
+            h('div', { className: 'ts-settings-card' },
+              group.preview === 'appearance' ? renderAppearancePreview() : null,
+              group.fields.map(renderField)))),
         h('div', { className: 'ts-settings-footer' },
           notice === null
             ? h('span', { className: 'ts-settings-status' })
@@ -1087,6 +1237,7 @@ window.__ModuleLoader__.load({
               const snapshot = configForm.getSnapshot();
               if (snapshot !== null && snapshot !== undefined && snapshot.status === 'ready') {
                 syncRateSettings(snapshot.value);
+                syncAppearanceSettings(snapshot.value);
               }
             } catch { /* Keep the defaults when the settings form is unavailable. */ }
           };

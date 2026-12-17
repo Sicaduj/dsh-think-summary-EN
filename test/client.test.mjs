@@ -183,6 +183,11 @@ const DEFAULT_SETTINGS_VALUE = {
   rateLimit: 60,
   rateWindowMs: 600000,
   rateRetryMs: 60000,
+  summaryFontFamily: '',
+  summaryFontSize: 13,
+  summaryFontWeight: '400',
+  summaryFontStyle: 'normal',
+  summaryLineHeight: 21,
   cacheFile: '',
 };
 
@@ -226,6 +231,7 @@ function createFakeConfigForm(initialValue = DEFAULT_SETTINGS_VALUE, options = {
 function loadClient({ fetchImpl, language = 'en-US', configForm = createFakeConfigForm() } = {}) {
   let registration = null;
   const styleTags = [];
+  const rootStyleValues = new Map();
   const windowObject = {
     __ModuleLoader__: {
       load(value) {
@@ -239,6 +245,13 @@ function loadClient({ fetchImpl, language = 'en-US', configForm = createFakeConf
     querySelector: () => null,
     createElement: () => ({ dataset: {}, textContent: '' }),
     head: { appendChild: (tag) => styleTags.push(tag) },
+    documentElement: {
+      style: {
+        setProperty: (name, value) => rootStyleValues.set(name, String(value)),
+        removeProperty: (name) => rootStyleValues.delete(name),
+        getPropertyValue: (name) => rootStyleValues.get(name) ?? '',
+      },
+    },
   };
   const fetchCalls = [];
   const fetch = fetchImpl ?? (async (url, options) => {
@@ -323,6 +336,7 @@ function loadClient({ fetchImpl, language = 'en-US', configForm = createFakeConf
     settingsIcon: registrations.get('settings.section.icon:think-summary-en'),
     configForm,
     styleTags,
+    rootStyleValues,
     fetchCalls,
     mount,
     mountSettings,
@@ -488,6 +502,245 @@ test('edits settings, saves only changed fields with the current revision, and c
   assert.equal(client.configForm.getSnapshot().revision, 2);
   assert.match(collectText(tree), /Settings saved\./);
   assert.equal(findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-maxInputChars').props.value, '9000');
+});
+
+test('summary appearance fields render with defaults, validate ranges, and allow an inherited font family', async () => {
+  const client = loadClient();
+  const renderer = client.mountSettings();
+  renderer.render();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  let tree = renderer.render();
+  assert.match(collectText(tree), /Summary appearance/);
+  assert.equal(findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-summaryFontFamily').props.value, '');
+  assert.equal(findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-summaryFontSize').props.value, '13');
+  assert.equal(findNode(tree, (node) => node.tag === 'select' && node.props.id === 'ts-setting-summaryFontWeight').props.value, '400');
+  assert.equal(findNode(tree, (node) => node.tag === 'select' && node.props.id === 'ts-setting-summaryFontStyle').props.value, 'normal');
+  assert.equal(findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-summaryLineHeight').props.value, '21');
+
+  const family = findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-summaryFontFamily');
+  family.props.onChange({ target: { value: 'Georgia, serif' } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  tree = renderer.render();
+  const size = findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-summaryFontSize');
+  size.props.onChange({ target: { value: '5' } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  tree = renderer.render();
+  assert.match(collectText(tree), /Enter a whole number from 9 to 48\./);
+  assert.equal(findNode(tree, (node) => node.tag === 'button' && collectText(node) === 'Save changes').props.disabled, true);
+  assert.equal(client.configForm.mutateCalls.length, 0);
+
+  // Clearing the family is valid and means inherit the UI font.
+  const clearedFamily = findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-summaryFontFamily');
+  clearedFamily.props.onChange({ target: { value: '' } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  tree = renderer.render();
+  const validSize = findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-summaryFontSize');
+  validSize.props.onChange({ target: { value: '18' } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  tree = renderer.render();
+  assert.equal(client.configForm.mutateCalls.length, 0);
+  assert.doesNotMatch(collectText(tree), /Enter a whole number from 9 to 48\./);
+
+  const longFamily = findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-summaryFontFamily');
+  longFamily.props.onChange({ target: { value: 'x'.repeat(201) } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  tree = renderer.render();
+  assert.match(collectText(tree), /Enter at most 200 characters\./);
+  assert.equal(findNode(tree, (node) => node.tag === 'button' && collectText(node) === 'Save changes').props.disabled, true);
+});
+
+test('summary appearance preview reflects unsaved draft typography and Discard restores it', async () => {
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const client = loadClient();
+  const renderer = client.mountSettings();
+  renderer.render();
+  await tick();
+  let tree = renderer.render();
+  const appearanceSection = findNode(tree, (node) => node.tag === 'section' && collectText(node).includes('Summary appearance'));
+  assert.ok(appearanceSection, 'Summary appearance section should exist');
+  let preview = findNode(appearanceSection, (node) => node.props.className === 'ts-appearance-preview-text');
+  assert.ok(preview, 'appearance section should contain a preview text block');
+  assert.match(collectText(preview), /I checked the settings form/);
+  assert.deepEqual(JSON.parse(JSON.stringify(preview.props.style)), {
+    fontSize: '13px',
+    fontWeight: '400',
+    fontStyle: 'normal',
+    lineHeight: '21px',
+  });
+  assert.equal(findNode(appearanceSection, (node) => node.props.className === 'ts-appearance-preview-card') !== null, true);
+
+  findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-summaryFontFamily')
+    .props.onChange({ target: { value: 'Georgia, serif' } });
+  await tick();
+  tree = renderer.render();
+  findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-summaryFontSize')
+    .props.onChange({ target: { value: '18' } });
+  await tick();
+  tree = renderer.render();
+  findNode(tree, (node) => node.tag === 'select' && node.props.id === 'ts-setting-summaryFontWeight')
+    .props.onChange({ target: { value: '700' } });
+  await tick();
+  tree = renderer.render();
+  findNode(tree, (node) => node.tag === 'select' && node.props.id === 'ts-setting-summaryFontStyle')
+    .props.onChange({ target: { value: 'italic' } });
+  await tick();
+  tree = renderer.render();
+  findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-summaryLineHeight')
+    .props.onChange({ target: { value: '26' } });
+  await tick();
+  tree = renderer.render();
+  preview = findNode(tree, (node) => node.props.className === 'ts-appearance-preview-text');
+  assert.deepEqual(JSON.parse(JSON.stringify(preview.props.style)), {
+    fontFamily: 'Georgia, serif',
+    fontSize: '18px',
+    fontWeight: '700',
+    fontStyle: 'italic',
+    lineHeight: '26px',
+  });
+  assert.equal(client.configForm.mutateCalls.length, 0, 'preview updates before anything is saved');
+
+  // Invalid draft values fall back to defaults in the preview rather than breaking its styling.
+  findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-summaryFontSize')
+    .props.onChange({ target: { value: '5' } });
+  await tick();
+  tree = renderer.render();
+  preview = findNode(tree, (node) => node.props.className === 'ts-appearance-preview-text');
+  assert.equal(preview.props.style.fontSize, '13px');
+  assert.equal(findNode(tree, (node) => node.tag === 'button' && collectText(node) === 'Save changes').props.disabled, true);
+
+  // A valid draft saves, then a new unsaved draft can be discarded back to the saved preview.
+  findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-summaryFontSize')
+    .props.onChange({ target: { value: '18' } });
+  await tick();
+  tree = renderer.render();
+  findNode(tree, (node) => node.tag === 'button' && collectText(node) === 'Save changes').props.onClick();
+  await tick();
+  await tick();
+  tree = renderer.render();
+  assert.equal(client.configForm.mutateCalls.length, 1);
+  findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-summaryFontFamily')
+    .props.onChange({ target: { value: 'Courier New, monospace' } });
+  await tick();
+  tree = renderer.render();
+  preview = findNode(tree, (node) => node.props.className === 'ts-appearance-preview-text');
+  assert.equal(preview.props.style.fontFamily, 'Courier New, monospace');
+  findNode(tree, (node) => node.tag === 'button' && collectText(node) === 'Discard').props.onClick();
+  await tick();
+  tree = renderer.render();
+  preview = findNode(tree, (node) => node.props.className === 'ts-appearance-preview-text');
+  assert.equal(preview.props.style.fontFamily, 'Georgia, serif');
+  assert.equal(preview.props.style.fontSize, '18px');
+});
+
+test('summary appearance settings save together and update only summary CSS variables live', async () => {
+  const configForm = createFakeConfigForm(DEFAULT_SETTINGS_VALUE);
+  const client = loadClient({ configForm });
+  assert.equal(client.rootStyleValues.get('--ts-summary-font-size'), '13px');
+  assert.equal(client.rootStyleValues.get('--ts-summary-font-weight'), '400');
+  assert.equal(client.rootStyleValues.get('--ts-summary-font-style'), 'normal');
+  assert.equal(client.rootStyleValues.get('--ts-summary-line-height'), '21px');
+  assert.equal(client.rootStyleValues.has('--ts-summary-font-family'), false);
+
+  const renderer = client.mountSettings();
+  renderer.render();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  let tree = renderer.render();
+  findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-summaryFontFamily')
+    .props.onChange({ target: { value: 'Georgia, serif' } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  tree = renderer.render();
+  findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-summaryFontSize')
+    .props.onChange({ target: { value: '18' } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  tree = renderer.render();
+  findNode(tree, (node) => node.tag === 'select' && node.props.id === 'ts-setting-summaryFontWeight')
+    .props.onChange({ target: { value: '700' } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  tree = renderer.render();
+  findNode(tree, (node) => node.tag === 'select' && node.props.id === 'ts-setting-summaryFontStyle')
+    .props.onChange({ target: { value: 'italic' } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  tree = renderer.render();
+  findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-summaryLineHeight')
+    .props.onChange({ target: { value: '26' } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  tree = renderer.render();
+  findNode(tree, (node) => node.tag === 'button' && collectText(node) === 'Save changes').props.onClick();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  tree = renderer.render();
+  assert.equal(configForm.mutateCalls.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(configForm.mutateCalls[0])), {
+    ops: [
+      { op: 'set', path: ['summaryFontFamily'], value: 'Georgia, serif' },
+      { op: 'set', path: ['summaryFontSize'], value: 18 },
+      { op: 'set', path: ['summaryFontWeight'], value: '700' },
+      { op: 'set', path: ['summaryFontStyle'], value: 'italic' },
+      { op: 'set', path: ['summaryLineHeight'], value: 26 },
+    ],
+    expectedRevision: 1,
+  });
+  assert.equal(client.rootStyleValues.get('--ts-summary-font-family'), 'Georgia, serif');
+  assert.equal(client.rootStyleValues.get('--ts-summary-font-size'), '18px');
+  assert.equal(client.rootStyleValues.get('--ts-summary-font-weight'), '700');
+  assert.equal(client.rootStyleValues.get('--ts-summary-font-style'), 'italic');
+  assert.equal(client.rootStyleValues.get('--ts-summary-line-height'), '26px');
+  assert.match(collectText(tree), /Settings saved\./);
+
+  // External live updates reuse the same CSS variables and clear the family when empty.
+  configForm.setSnapshot({
+    ...configForm.getSnapshot(),
+    value: {
+      ...configForm.getSnapshot().value,
+      summaryFontFamily: '',
+      summaryFontSize: 16,
+      summaryFontWeight: '500',
+      summaryFontStyle: 'normal',
+      summaryLineHeight: 24,
+    },
+    revision: configForm.getSnapshot().revision + 1,
+  });
+  assert.equal(client.rootStyleValues.has('--ts-summary-font-family'), false);
+  assert.equal(client.rootStyleValues.get('--ts-summary-font-size'), '16px');
+  assert.equal(client.rootStyleValues.get('--ts-summary-font-weight'), '500');
+  assert.equal(client.rootStyleValues.get('--ts-summary-font-style'), 'normal');
+  assert.equal(client.rootStyleValues.get('--ts-summary-line-height'), '24px');
+});
+
+test('summary typography class is scoped to summary text, not the heading or expanded raw reasoning', async () => {
+  const client = loadClient();
+  const renderer = client.mount(stepProps({ status: 'done' }));
+  renderer.render();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  let tree = renderer.render();
+  const summary = findNode(tree, (node) => node.props.className === 'ts-lines ts-summary');
+  assert.ok(summary, 'settled summary text should carry the summary typography class');
+  assert.ok(findNode(summary, (node) => node.props.className === 'ts-line'), 'summary lines should be inside the styled container');
+  assert.equal(findNode(tree, (node) => node.props.className === 'ts-head ts-summary'), null);
+
+  const head = findNode(tree, (node) => node.tag === 'button' && node.props.className === 'ts-head');
+  head.props.onClick();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  tree = renderer.render();
+  assert.ok(findNode(tree, (node) => node.props.className === 'ts-raw'), 'expanded raw reasoning should render');
+  assert.equal(findNode(tree, (node) => typeof node.props.className === 'string' && node.props.className.includes('ts-summary')), null,
+    'expanded raw reasoning must not carry the summary typography class');
+
+  const fallbackClient = loadClient({
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      async json() { return { bullets: null, skipped: 'budget' }; },
+    }),
+  });
+  const fallbackRenderer = fallbackClient.mount(stepProps({ status: 'done' }));
+  fallbackRenderer.render();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const fallbackTree = fallbackRenderer.render();
+  assert.ok(findNode(fallbackTree, (node) => node.props.className === 'ts-preview ts-summary'),
+    'the collapsed raw preview should use the summary typography class');
 });
 
 test('invalid settings show a field error and disable save; Discard restores the accepted value', async () => {

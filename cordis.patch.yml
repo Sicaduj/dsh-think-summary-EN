@@ -19,3 +19,9 @@
         rateLimit: 60
         rateWindowMs: 600000
         rateRetryMs: 60000
+        # Typography for the Thinking summary text only; empty family inherits the UI font.
+        summaryFontFamily: ''
+        summaryFontSize: 13
+        summaryFontWeight: '400'
+        summaryFontStyle: normal
+        summaryLineHeight: 21

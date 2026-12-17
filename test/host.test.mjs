@@ -162,6 +162,11 @@ test('bundle configuration declares the English plugin, DeepSeek Flash route, an
   assert.match(patch, /rateLimit:\s*60/);
   assert.match(patch, /rateWindowMs:\s*600000/);
   assert.match(patch, /rateRetryMs:\s*60000/);
+  assert.match(patch, /summaryFontFamily:\s*''/);
+  assert.match(patch, /summaryFontSize:\s*13/);
+  assert.match(patch, /summaryFontWeight:\s*'400'/);
+  assert.match(patch, /summaryFontStyle:\s*normal/);
+  assert.match(patch, /summaryLineHeight:\s*21/);
 
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   assert.equal(pkg.name, 'dsh-think-summary-en');
@@ -186,6 +191,11 @@ test('Config schema exposes the defaults as volatile fields and rejects invalid 
   assert.equal(parsed.rateLimit.get(), 60);
   assert.equal(parsed.rateWindowMs.get(), 600000);
   assert.equal(parsed.rateRetryMs.get(), 60000);
+  assert.equal(parsed.summaryFontFamily.get(), '');
+  assert.equal(parsed.summaryFontSize.get(), 13);
+  assert.equal(parsed.summaryFontWeight.get(), '400');
+  assert.equal(parsed.summaryFontStyle.get(), 'normal');
+  assert.equal(parsed.summaryLineHeight.get(), 21);
   // cacheFile stays a plain boot-time value and is not an editable volatile field.
   assert.equal(parsed.cacheFile, '');
   assert.throws(() => Config({ maxInputChars: 5 }), /maxInputChars/);
@@ -197,11 +207,30 @@ test('Config schema exposes the defaults as volatile fields and rejects invalid 
   assert.throws(() => Config({ rateLimit: 0 }), /rateLimit/);
   assert.throws(() => Config({ rateWindowMs: 500 }), /rateWindowMs/);
   assert.throws(() => Config({ rateRetryMs: 5000000 }), /rateRetryMs/);
+  assert.throws(() => Config({ summaryFontFamily: 'x'.repeat(201) }), /summaryFontFamily/);
+  assert.throws(() => Config({ summaryFontSize: 8 }), /summaryFontSize/);
+  assert.throws(() => Config({ summaryFontSize: 49 }), /summaryFontSize/);
+  assert.throws(() => Config({ summaryFontWeight: 'bold' }), /summaryFontWeight/);
+  assert.throws(() => Config({ summaryFontStyle: 'oblique' }), /summaryFontStyle/);
+  assert.throws(() => Config({ summaryLineHeight: 11 }), /summaryLineHeight/);
+  assert.throws(() => Config({ summaryLineHeight: 73 }), /summaryLineHeight/);
   assert.equal(Config({ minChars: 300 }).minChars.get(), 300);
   assert.equal(Config({ maxProgressChars: 600 }).maxProgressChars.get(), 600);
   assert.equal(Config({ rateLimit: 120 }).rateLimit.get(), 120);
   assert.equal(Config({ rateWindowMs: 300000 }).rateWindowMs.get(), 300000);
   assert.equal(Config({ rateRetryMs: 30000 }).rateRetryMs.get(), 30000);
+  const styled = Config({
+    summaryFontFamily: 'Georgia, serif',
+    summaryFontSize: 18,
+    summaryFontWeight: '700',
+    summaryFontStyle: 'italic',
+    summaryLineHeight: 26,
+  });
+  assert.equal(styled.summaryFontFamily.get(), 'Georgia, serif');
+  assert.equal(styled.summaryFontSize.get(), 18);
+  assert.equal(styled.summaryFontWeight.get(), '700');
+  assert.equal(styled.summaryFontStyle.get(), 'italic');
+  assert.equal(styled.summaryLineHeight.get(), 26);
   const custom = Config({ provider: 'custom-route', model: 'custom-model', maxInputChars: 8000 });
   assert.equal(custom.provider.get(), 'custom-route');
   assert.equal(custom.model.get(), 'custom-model');
