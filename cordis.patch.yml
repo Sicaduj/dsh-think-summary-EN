@@ -1,14 +1,15 @@
-# @drifter-yh/dsh-think-summary · bundle patch
+# dsh-think-summary-en · bundle patch
 #
-# One plugin row: the host half condenses each reasoning step with ctx.llm,
-# the client half renders bullets in the collapsed state.
+# One plugin row: the host half condenses each English reasoning step with ctx.llm,
+# and the client half renders the progress sentence(s) in the collapsed state.
 - insert:
-    - id: think-summary
-      name: '@drifter-yh/dsh-think-summary'
+    - id: think-summary-en
+      name: 'dsh-think-summary-en'
       config:
-        provider: opencode-go
-        model: deepseek-v4.1-flash
-        # This route exposes low/high/max only — budget for reasoning tokens.
+        # Official DeepSeek API; DeepSeek-V4.1-Flash is model id deepseek-flash.
+        provider: deepseek-official
+        model: deepseek-flash
+        # The host selects the model's lowest reasoning effort ("off" on this route).
         maxOutputTokens: 2000
-        # Longer inputs make the model think longer; head+tail 6000 chars is enough.
-        maxInputChars: 6000
+        # Longer English reasoning traces are clamped head+tail.
+        maxInputChars: 12000

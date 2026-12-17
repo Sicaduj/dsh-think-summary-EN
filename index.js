@@ -1,115 +1,197 @@
 /**
- * dsh-think-summary · Host 半部
+ * dsh-think-summary-en · Host half
  *
- * 职责：把「一步的思考原文」压成 1-3 条中文要点，供客户端折叠态展示。
+ * Condenses one step of raw reasoning into 1–2 plain English progress
+ * sentences for the client's collapsed row.
  *
- * 为什么放在 Host：浏览器侧拿不到 `ctx.llm`，模型调用必须走宿主。
- * 这里只做三件事：
- *   1. 一个 HTTP 端点（客户端 fetch 它）；
- *   2. 调 `ctx.llm.stream` 用廉价模型做摘要；
- *   3. 缓存 + 预算，避免重复计费。
+ * Why the host: the browser cannot reach `ctx.llm`, so model calls live here.
+ * This half only does three things:
+ *   1. exposes one loopback HTTP endpoint for the client;
+ *   2. calls `ctx.llm.stream` with a lightweight configured model;
+ *   3. caches results and enforces call budgets.
  *
- * 设计取舍：
- *   - 只在「一步结束」时触发；流式中不调，省钱也不打断。
- *   - 同样的原文只算一次（sha1 键 + 进程内缓存）。
- *   - 失败一律降级：客户端拿不到摘要就显示原文首行，不比装插件前差。
- *   - 服务用**运行时 inject** 获取，不写静态 `inject`：cordis 的静态 inject 是硬门禁，
- *     任一服务缺失会让整个插件静默不激活，排查成本极高。
+ * Design choices:
+ *   - Summarize only after a step settles; never mid-stream.
+ *   - Identical text is billed once (SHA-1 key + in-process and disk cache).
+ *   - Every failure degrades gracefully to the raw first-line preview.
+ *   - Services are acquired with runtime `inject` rather than static `inject`:
+ *     Cordis treats static inject as a hard gate, so one missing optional
+ *     service would silently deactivate the whole plugin.
  */
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-export const name = 'dsh-think-summary';
+export const name = 'dsh-think-summary-en';
 
 const ROUTE = '/dsh-think-summary';
 
-/** 只接受回环地址来的请求：这个端点的用途是给本机浏览器调用。 */
+/** Accept requests only from loopback: this endpoint is for the local browser. */
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
-/** 请求体上限，防止本地进程塞一个超大 JSON 撑爆内存。 */
+/** Request body cap so a local process cannot exhaust memory with one huge JSON body. */
 const MAX_BODY_BYTES = 512 * 1024;
-/** 同时在飞的模型调用上限，防止并发刷爆额度。 */
+/** Maximum simultaneous model calls, to avoid exhausting quota. */
 const MAX_CONCURRENT_CALLS = 2;
+/** Maximum length of the progress sentence(s) returned to the client. */
+const MAX_PROGRESS_CHARS = 240;
 
 const DEFAULTS = {
-  // 总开关：关掉后端点仍存在，但不再调用模型（客户端自动退回原文预览）。
+  // Master switch: when off the endpoint remains, but makes no model calls.
   enabled: true,
-  provider: 'opencode-go',
-  model: 'deepseek-v4.1-flash',
-  // 单次摘要允许的最大输入字符数（超出留头留尾）
-  maxInputChars: 14000,
-  maxOutputTokens: 1200,
+  // Official DeepSeek API route; DeepSeek-V4.1-Flash is model id `deepseek-flash`.
+  provider: 'deepseek-official',
+  model: 'deepseek-flash',
+  // Maximum input characters per summary (longer traces are clamped head+tail).
+  maxInputChars: 12000,
+  maxOutputTokens: 2000,
   timeoutMs: 25000,
-  // 每个会话最多触发多少次摘要调用（防止失控计费）
+  // Maximum summary calls per session, to prevent runaway billing.
   maxCallsPerSession: 300,
-  // 进程级总上限（防止打开历史会话时一次性回填太多）
+  // Process-wide ceiling, to avoid a burst of backfill calls on old sessions.
   maxCallsTotal: 600,
-  // 原文短于这个长度就不值得摘要
+  // Traces shorter than this are not worth summarizing.
   minChars: 160,
-  // 摘要缓存的落盘位置（空字符串表示只放内存）
+  // Disk cache location (empty string means memory only).
   cacheFile: '',
 };
 
 const SYSTEM_PROMPT = [
-  '你是一个编程助手对话的「进度播报员」。',
-  '输入是 AI 助手在一步之内写下的内部思考记录（可能是英文，可能有代码片段）。',
-  '任务：用中文写 1–2 句自然的进度播报，像同事在旁边说话：先说你完成了什么/看到了什么，再说发现了什么、接下来准备做什么。',
-  '要求：',
-  '- 不超过 80 个汉字，最多两句。',
-  '- 说是「进展」，不是「结论清单」：像「我查了事件顺序，卡在记忆抽取，接下来给它加超时」这样连起来说。',
-  '- 不要复述工具名、不要贴代码、不要分点、不要 Markdown、不要标题。',
-  '- 只输出这段播报，不要解释。',
-  '- 示例：我读完了插件的两半代码，确认摘要走的是本地端点，接下来改客户端的额度逻辑。',
-  '- 示例：测试跑通了，但失败回退没覆盖到，我打算补一个跳过预算的场景。',
+  'You are the progress narrator for a coding-assistant conversation.',
+  'The input is one step of the assistant\'s internal reasoning trace, written in English and possibly containing code snippets.',
+  'Task: write 1-2 natural English sentences of progress, as a colleague would speak: first say what you finished or saw, then what you found and what you will do next.',
+  'Requirements:',
+  '- Use at most 45 words and at most two sentences.',
+  '- Report progress, not a checklist of conclusions. Connect the thoughts naturally, for example: "I checked the event order and found the stall is in memory extraction, so I will add a timeout next."',
+  '- Do not repeat tool names, paste code, use bullet points, Markdown, or headings.',
+  '- Output only the progress sentence(s), with no explanation, preamble, or label.',
+  '- Example: I finished reading both halves of the plugin, confirmed summaries use the local endpoint, and will update the client quota logic next.',
+  '- Example: The tests pass, but the failure fallback is not covered yet, so I plan to add a case that skips the budget check.',
 ].join('\n');
 
-/** 摘要语义版本：改了提示词/输出格式就加一，避免命中旧格式的缓存。 */
-const PROMPT_VERSION = 'progress-v2';
+/** Prompt/cache schema version: bump whenever the prompt or output format changes. */
+const PROMPT_VERSION = 'progress-en-v1';
 
-/** 把一段文本压到上限以内：留头留尾，中间省略。 */
+/** Clamp text to at most `max` characters, keeping the head and tail. */
 function clampText(text, max) {
+  if (!Number.isFinite(max) || max <= 0) return '';
   if (text.length <= max) return text;
-  const head = Math.floor(max * 0.6);
-  const tail = max - head;
-  return `${text.slice(0, head)}\n…（中间省略 ${text.length - max} 字）…\n${text.slice(-tail)}`;
+
+  // The marker's omitted-character count has a stable digit length after one
+  // or two iterations; then kept + marker.length equals max exactly.
+  let marker = `\n… (${text.length - max} characters omitted in the middle) …\n`;
+  for (let i = 0; i < 4; i += 1) {
+    const kept = max - marker.length;
+    if (kept <= 0) return text.slice(0, max);
+    const next = `\n… (${text.length - kept} characters omitted in the middle) …\n`;
+    if (next.length === marker.length) {
+      marker = next;
+      break;
+    }
+    marker = next;
+  }
+
+  const kept = max - marker.length;
+  if (kept <= 0) return text.slice(0, max);
+  const head = Math.floor(kept * 0.6);
+  const tail = kept - head;
+  return `${text.slice(0, head)}${marker}${text.slice(-tail)}`;
 }
 
-/** 缓存键：把提示词版本混进去，改输出格式后旧缓存自动失效，不会新旧混杂。 */
+/** Cache key: mixes in the prompt version so old formats never collide. */
 function cacheKey(text) {
   return createHash('sha1').update(PROMPT_VERSION).update('\n').update(text).digest('hex');
 }
 
-/**
- * 把模型输出整理成「进度句子」：容忍它加了列表符号/标题/代码块。
- * 返回数组是为了兼容老缓存的要点格式；新输出通常只有一条。
- */
-function parseProgress(output) {
-  const cleaned = String(output)
-    .replace(/```[a-z]*\n?/giu, '')
-    .replace(/```/gu, '')
-    .split(/\r?\n/u)
-    .map((line) => line.trim())
-    .filter((line) => line !== '')
-    .map((line) => line.replace(/^(?:[-*•]|\d+[.、)])\s*/u, ''))
-    .filter((line) => !/^(要点|摘要|总结|进度|thinking|summary)[:：]?$/iu.test(line));
-  const joined = cleaned.join(' ').replace(/\*\*/gu, '').replace(/\s+/gu, ' ').trim();
-  if (joined === '') return [];
-  // 最多留两句，避免模型写成小作文。
-  const sentences = joined.split(/(?<=[。！？!?])\s*/u).filter((item) => item !== '');
-  const picked = sentences.slice(0, 2).join('').trim();
-  return picked === '' ? [] : [picked.slice(0, 120)];
+const ABBREVIATIONS = new Set([
+  'mr', 'mrs', 'ms', 'dr', 'prof', 'sr', 'jr', 'st', 'vs', 'fig', 'no', 'inc', 'ltd', 'e.g', 'i.e',
+]);
+
+/** Whether the terminator at `index` ends an English sentence. */
+function isSentenceEnd(text, index) {
+  const ch = text[index];
+  if (ch !== '!' && ch !== '?' && ch !== '.') return false;
+  let next = index + 1;
+  while (next < text.length && /["'”’)\]]/u.test(text[next])) next += 1;
+  if (next === text.length) return true;
+  if (!/\s/u.test(text[next])) return false;
+  if (ch !== '.') return true;
+  // Decimals, domains, and ellipses have no whitespace after the period.
+  const before = text.slice(0, index);
+  const tokenMatch = before.match(/([A-Za-z][A-Za-z.]*)$/u);
+  const token = tokenMatch === null ? '' : tokenMatch[1].toLowerCase();
+  if (ABBREVIATIONS.has(token)) return false;
+  // Protect initials such as "U.S." and "A. Smith" from splitting.
+  if (/^(?:[a-z]\.)+[a-z]?$/u.test(token)) return false;
+  return true;
+}
+
+/** Split a paragraph into sentences, preserving decimals and common abbreviations. */
+function splitSentences(text) {
+  const sentences = [];
+  let start = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    if (!isSentenceEnd(text, i)) continue;
+    let end = i + 1;
+    while (end < text.length && /["'”’)\]]/u.test(text[end])) end += 1;
+    const sentence = text.slice(start, end).trim();
+    if (sentence !== '') sentences.push(sentence);
+    start = end;
+    i = end - 1;
+  }
+  if (start < text.length) {
+    const sentence = text.slice(start).trim();
+    if (sentence !== '') sentences.push(sentence);
+  }
+  return sentences;
+}
+
+/** Trim to a word boundary and append an ellipsis, never exceeding `max`. */
+function trimToWordBoundary(text, max) {
+  if (text.length <= max) return text;
+  const slice = text.slice(0, Math.max(0, max - 1));
+  const lastSpace = slice.lastIndexOf(' ');
+  const cut = lastSpace >= Math.floor(max * 0.6) ? slice.slice(0, lastSpace) : slice;
+  return `${cut.replace(/[\s,;:.!?-]+$/u, '')}…`;
 }
 
 /**
- * 终端 finish 分片 → 人类可读错误；正常结束返回 undefined。
- * ⚠️ 分片形状是 `{ type: 'finish', reason: { kind, failure } }`，不是 `finish` 字段。
+ * Normalize model output into a progress paragraph. Tolerates lists, headings,
+ * bold markers, code fences, and a leading "Progress:" label. Returns an array
+ * to stay compatible with the client's bullet list rendering.
+ */
+function parseProgress(output) {
+  const lines = String(output)
+    .replace(/```[^\n]*\n?/gu, '')
+    .replace(/```/gu, '')
+    .split(/\r?\n/u)
+    .map((line) => line.replace(/\*\*/gu, '').trim())
+    .filter((line) => line !== '')
+    .map((line) => line.replace(/^(?:[-*•]|\d+[.)])\s*/u, ''))
+    .map((line) => line.replace(/^#{1,6}\s*/u, ''))
+    .map((line) => line.replace(/^(?:progress|summary|update|status|thinking)\s*:\s*/iu, ''))
+    .filter((line) => line !== '')
+    .filter((line) => !/^(?:progress|summary|update|status|thinking):?$/iu.test(line));
+
+  const joined = lines.join(' ').replace(/\*\*/gu, '').replace(/\s+/gu, ' ').trim();
+  if (joined === '') return [];
+
+  const sentences = splitSentences(joined);
+  if (sentences.length === 0) return [];
+  const firstTwo = sentences.slice(0, 2);
+  const picked = trimToWordBoundary(firstTwo.join(' ').trim(), MAX_PROGRESS_CHARS);
+  return picked === '' ? [] : [picked];
+}
+
+/**
+ * Terminal finish chunk -> human-readable error; undefined means normal stop.
+ * The chunk shape is `{ type: 'finish', reason: { kind, failure } }`.
  */
 function finishError(finish) {
-  if (finish === undefined || finish === null) return '模型没有返回终止分片';
+  if (finish === undefined || finish === null) return 'The model returned no finish chunk';
   if (finish.kind === 'stop') return undefined;
-  if (finish.kind === 'max-tokens') return '摘要输出超长';
-  if (finish.kind === 'aborted') return '摘要请求被取消或超时';
+  if (finish.kind === 'max-tokens') return 'Summary output exceeded the maximum token limit';
+  if (finish.kind === 'aborted') return 'Summary request was cancelled or timed out';
   const failure = finish.failure;
   const code = failure && typeof failure.code === 'string' ? failure.code : finish.kind;
   const message = failure && typeof failure.message === 'string' ? failure.message : '';
@@ -117,31 +199,31 @@ function finishError(finish) {
 }
 
 /**
- * 注册摘要端点。
- * @param ctx - 宿主上下文；`llm` 与 `webServer` 都通过运行时 inject 获取。
- * @param config - 插件配置。
+ * Register the summary endpoint.
+ * @param ctx - Host context; `llm` and `webServer` are acquired through runtime inject.
+ * @param config - Plugin configuration.
  */
-/** 该请求是否来自本机回环（没有 socket 的单元测试环境放行）。 */
+/** Whether the request comes from loopback (unit tests without a socket pass). */
 function isLoopbackRequest(req) {
   const address = req !== null && req !== undefined && req.socket ? req.socket.remoteAddress : undefined;
   if (address === undefined || address === null) return true;
   return LOOPBACK.has(address);
 }
 
-/** 默认缓存文件：~\.dsh/storages/think-summary/cache.json */
+/** Default cache file: ~/.dsh/storages/think-summary-en/cache.json */
 function defaultCacheFile() {
   const home = typeof process !== 'undefined' && process.env && process.env.DSH_HOME
     ? process.env.DSH_HOME
     : join(homedir(), '.dsh');
-  return join(home, 'storages', 'think-summary', 'cache.json');
+  return join(home, 'storages', 'think-summary-en', 'cache.json');
 }
 
 export function apply(ctx, config = {}) {
   const cfg = { ...DEFAULTS, ...(config === null || typeof config !== 'object' ? {} : config) };
-  /** @type {Map<string, string[]>} 原文指纹 → 要点 */
+  /** @type {Map<string, string[]>} text fingerprint -> progress sentences */
   const cache = new Map();
 
-  // 落盘缓存：重启后不必重新计费。读写失败一律忽略，功能不依赖它。
+  // Disk cache so restarts do not re-bill the same steps. Failures are ignored.
   const cacheFile = cfg.cacheFile === '' ? defaultCacheFile() : cfg.cacheFile;
   if (typeof cacheFile === 'string' && cacheFile !== '') {
     try {
@@ -151,7 +233,7 @@ export function apply(ctx, config = {}) {
           if (Array.isArray(value) && value.length > 0) cache.set(key, value.slice(0, 3));
         }
       }
-    } catch { /* 没有缓存文件或损坏：当作空缓存 */ }
+    } catch { /* Missing or corrupt cache: start empty. */ }
   }
 
   let saveTimer = null;
@@ -161,32 +243,32 @@ export function apply(ctx, config = {}) {
     saveTimer = setTimeout(() => {
       saveTimer = null;
       try {
-        // 只保留最近的 2000 条，避免文件无限增长
+        // Keep only the newest 2000 entries so the file cannot grow forever.
         const entries = [...cache.entries()].slice(-2000);
         mkdirSync(dirname(cacheFile), { recursive: true });
         const temp = `${cacheFile}.tmp`;
         writeFileSync(temp, JSON.stringify(Object.fromEntries(entries)), 'utf8');
         renameSync(temp, cacheFile);
-      } catch { /* 落盘失败不影响本次摘要 */ }
+      } catch { /* Disk failures never break a summary. */ }
     }, 2000);
     if (typeof saveTimer.unref === 'function') saveTimer.unref();
     return undefined;
   }
-  /** @type {Map<string, Promise<string[]>>} 同一个指纹的并发去重 */
+  /** @type {Map<string, Promise<string[]>>} Concurrent requests sharing one fingerprint */
   const inflight = new Map();
-  /** @type {Map<string, number>} 会话 → 已调用次数 */
+  /** @type {Map<string, number>} Session -> calls already counted */
   const calls = new Map();
   let totalCalls = 0;
 
   const log = (message) => {
-    try { console.log(`[@drifter-yh/dsh-think-summary] ${message}`); } catch { /* ignore */ }
+    try { console.log(`[dsh-think-summary-en] ${message}`); } catch { /* ignore */ }
   };
 
-  /** 用给定 llm 服务把一个指纹对应的原文摘要出来（带并发去重）。 */
+  /** Build a summarizer around the given llm service (with concurrency dedupe). */
   function makeSummarizer(llm) {
     let running = 0;
     const waiting = [];
-    /** 并发闸门：超出的请求排队，不并发打满额度。 */
+    /** Concurrency gate: excess calls wait instead of hitting the quota at once. */
     function withSlot(task) {
       return new Promise((resolve, reject) => {
         const run = () => {
@@ -221,8 +303,9 @@ export function apply(ctx, config = {}) {
             model: cfg.model,
             maxTokens: cfg.maxOutputTokens,
           };
-          // 摘要不需要思考：优先选该模型最低的推理档（很多路由的默认档会把
-          // maxTokens 全烧在 reasoning 上，最后以 max-tokens 结束、正文为空）。
+          // Summaries do not need deep reasoning. Pick the model's lowest
+          // reasoning effort so maxTokens is not spent thinking instead of
+          // answering. DeepSeek's official model exposes "off" first.
           const call = typeof llm.prepareCall === 'function'
             ? await llm.prepareCall(base, controller.signal, (controls, model) => {
               const effort = model?.reasoning?.efforts?.[0]?.id;
@@ -232,13 +315,12 @@ export function apply(ctx, config = {}) {
 
           const stream = call.stream({
             ...call.config,
-            // opencode-go 之类的网关要求带上会话标识（映射为 x-opencode-session 头），
-            // 否则直接 400 MissingSessionID。
+            // Some routed providers require a session identifier on the request.
             ...(typeof sessionId === 'string' && sessionId !== '' ? { sessionId } : {}),
             system: SYSTEM_PROMPT,
             messages: [{
               role: 'user',
-              content: [{ type: 'text', text: `思考记录如下：\n\n${text}` }],
+              content: [{ type: 'text', text: `Reasoning trace:\n\n${text}` }],
             }],
             signal: controller.signal,
           });
@@ -250,7 +332,7 @@ export function apply(ctx, config = {}) {
           const failure = finishError(finish);
           if (failure !== undefined) throw new Error(failure);
           const bullets = parseProgress(output);
-          if (bullets.length === 0) throw new Error('模型没有产出可用的进度句子');
+          if (bullets.length === 0) throw new Error('The model returned no usable progress sentence');
           cache.set(fingerprint, bullets);
           persist();
           return bullets;
@@ -267,10 +349,9 @@ export function apply(ctx, config = {}) {
 
   ctx.inject(['llm', 'webServer'], (scoped) => {
     /**
-     * ⚠️ 关键：cordis 的服务代理会在**每次属性访问**时检查当前 fiber 是否 inject 了该服务。
-     * HTTP 回调是异步的，执行时早已离开注册时的 fiber，直接写 `scoped.llm.stream(...)`
-     * 会抛 "cannot get property llm without inject"（实测）。
-     * 所以在注册时（fiber 还活着）就把方法取出来并 bind 住，之后只调用这个函数引用。
+     * Cordis service proxies check the current fiber's injects on every
+     * property access. HTTP callbacks run outside the registration fiber, so
+     * capture and bind the service methods while the fiber is still active.
      */
     const llmService = (() => {
       try {
@@ -278,7 +359,7 @@ export function apply(ctx, config = {}) {
           const direct = scoped.get('llm');
           if (direct !== undefined) return direct;
         }
-      } catch { /* 退回代理 */ }
+      } catch { /* Fall back to the proxy. */ }
       return scoped.llm;
     })();
     const streamLlm = llmService.stream.bind(llmService);
@@ -288,17 +369,19 @@ export function apply(ctx, config = {}) {
     const summarize = makeSummarizer({ stream: streamLlm, prepareCall });
 
     const routes = {
-      /** 诊断用：报告该模型暴露的推理档位与本插件实际会用的档位。 */
+      /** Diagnostic route: effort levels exposed by the model and the chosen one. */
       async debug() {
         if (typeof llmService.prepareCall !== 'function') return { prepareCall: false };
         let seen = null;
-        const call = await llmService.prepareCall({ provider: cfg.provider, model: cfg.model, maxTokens: cfg.maxOutputTokens },
+        const call = await llmService.prepareCall(
+          { provider: cfg.provider, model: cfg.model, maxTokens: cfg.maxOutputTokens },
           new AbortController().signal,
           (controls, model) => {
             seen = model;
             const effort = model?.reasoning?.efforts?.[0]?.id;
             return effort === undefined ? controls : { ...controls, reasoningEffort: effort };
-          });
+          },
+        );
         return {
           reasoning: seen && seen.reasoning ? seen.reasoning : null,
           contextWindow: seen ? seen.contextWindow : null,
@@ -312,6 +395,7 @@ export function apply(ctx, config = {}) {
           enabled: cfg.enabled,
           provider: cfg.provider,
           model: cfg.model,
+          maxInputChars: cfg.maxInputChars,
           cached: cache.size,
           calls: [...calls.values()].reduce((a, b) => a + b, 0),
         };
@@ -326,13 +410,14 @@ export function apply(ctx, config = {}) {
         if (used >= cfg.maxCallsPerSession) return { skipped: 'budget' };
         if (totalCalls >= cfg.maxCallsTotal) return { skipped: 'budget-total' };
 
-        const fingerprint = cacheKey(clampText(text, cfg.maxInputChars));
+        const clamped = clampText(text, cfg.maxInputChars);
+        const fingerprint = cacheKey(clamped);
         if (!cache.has(fingerprint)) {
           calls.set(sessionId, used + 1);
           totalCalls += 1;
         }
 
-        const result = await summarize(clampText(text, cfg.maxInputChars), sessionId);
+        const result = await summarize(clamped, sessionId);
         return { bullets: result.bullets, cached: result.cached, model: cfg.model };
       },
     };
@@ -352,13 +437,13 @@ export function apply(ctx, config = {}) {
       try {
         if (!isLoopbackRequest(req)) { send(403, { error: 'loopback only' }); return; }
 
-        // 复用 DSH 的鉴权边界；拿不到就跳过（webServer 只监听 loopback）。
+        // Reuse DSH's auth boundary when available; webServer binds loopback only.
         try {
           if (typeof scoped.connection?.requestRejection === 'function') {
             const rejection = scoped.connection.requestRejection(req);
             if (rejection !== undefined) { send(rejection, { error: 'request rejected' }); return; }
           }
-        } catch { /* 拿不到鉴权边界就跳过 */ }
+        } catch { /* No auth boundary available. */ }
 
         const url = new URL(req.url || '/', 'http://localhost');
         if (!url.pathname.startsWith(`${ROUTE}/`)) { send(404, { error: 'not found' }); return; }
@@ -366,7 +451,10 @@ export function apply(ctx, config = {}) {
         const fn = Object.hasOwn(routes, method) ? routes[method] : null;
         if (fn === null) { send(404, { error: `unknown method: ${method}` }); return; }
 
-        if (method === 'summarize' && req.method !== 'POST') { send(405, { error: 'summarize requires POST' }); return; }
+        if (method === 'summarize' && req.method !== 'POST') {
+          send(405, { error: 'summarize requires POST' });
+          return;
+        }
 
         let args = {};
         if (req.method === 'POST') {
