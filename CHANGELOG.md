@@ -17,10 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (default 60000 ms, range 1000–600000). The browser follows live settings-form updates.
 - Editable **Summary appearance** settings for the Thinking summary text only: font family
   (optional CSS `font-family`, empty inherits the UI font), font size, font weight, font style,
-  and line height. The heading, status labels, and expanded raw reasoning keep their original
-  styling. The Summary appearance card includes a live preview that reflects the unsaved draft
-  values before Save, and reverts to the saved values when Discard is chosen. Changes save
-  through the volatile host Config and update CSS variables live.
+  line height, and text color (optional 6-digit hex color, empty inherits the theme text color).
+  The heading, status labels, and expanded raw reasoning keep their original styling. The
+  Summary appearance card includes a live preview that reflects the unsaved draft values before
+  Save, and reverts to the saved values when Discard is chosen. Changes save through the
+  volatile host Config and update CSS variables live.
 
 ## [0.5.0] - 2026-12-17
 

@@ -69,7 +69,10 @@ window.__ModuleLoader__.load({
       summaryFontWeight: '400',
       summaryFontStyle: 'normal',
       summaryLineHeight: 21,
+      summaryColor: '',
     };
+    const HEX_COLOR = /^#[0-9a-fA-F]{6}$/u;
+    const THEME_COLOR_SWATCH = '#d6d6d6';
     const FONT_WEIGHTS = new Set(['300', '400', '500', '600', '700', '800']);
     const FONT_STYLES = new Set(['normal', 'italic']);
     const appearanceSettings = { ...APPEARANCE_DEFAULTS };
@@ -87,6 +90,11 @@ window.__ModuleLoader__.load({
       style.setProperty('--ts-summary-font-weight', appearanceSettings.summaryFontWeight);
       style.setProperty('--ts-summary-font-style', appearanceSettings.summaryFontStyle);
       style.setProperty('--ts-summary-line-height', `${appearanceSettings.summaryLineHeight}px`);
+      if (appearanceSettings.summaryColor === '') {
+        if (typeof style.removeProperty === 'function') style.removeProperty('--ts-summary-color');
+      } else {
+        style.setProperty('--ts-summary-color', appearanceSettings.summaryColor);
+      }
     }
     function syncAppearanceSettings(value) {
       const source = value !== null && typeof value === 'object' ? value : {};
@@ -94,11 +102,13 @@ window.__ModuleLoader__.load({
       const weight = source.summaryFontWeight === undefined || source.summaryFontWeight === null
         ? '' : String(source.summaryFontWeight);
       const fontStyle = typeof source.summaryFontStyle === 'string' ? source.summaryFontStyle : '';
+      const color = typeof source.summaryColor === 'string' ? source.summaryColor.trim() : '';
       appearanceSettings.summaryFontFamily = family;
       appearanceSettings.summaryFontSize = boundedInt(source.summaryFontSize, APPEARANCE_DEFAULTS.summaryFontSize, 9, 48);
       appearanceSettings.summaryFontWeight = FONT_WEIGHTS.has(weight) ? weight : APPEARANCE_DEFAULTS.summaryFontWeight;
       appearanceSettings.summaryFontStyle = FONT_STYLES.has(fontStyle) ? fontStyle : APPEARANCE_DEFAULTS.summaryFontStyle;
       appearanceSettings.summaryLineHeight = boundedInt(source.summaryLineHeight, APPEARANCE_DEFAULTS.summaryLineHeight, 12, 72);
+      appearanceSettings.summaryColor = HEX_COLOR.test(color) ? color : '';
       applyAppearanceSettings();
     }
     /** After the host explicitly skips a step (budget/disabled), do not retry it for this long. */
@@ -268,11 +278,18 @@ window.__ModuleLoader__.load({
         min: 12,
         max: 72,
       },
+      summaryColor: {
+        kind: 'color',
+        label: 'Summary text color',
+        hint: 'Text color for the Thinking summary as a 6-digit hex value, for example #d6d6d6 or #ffcc00. Leave empty to inherit the theme text color.',
+        default: '',
+        placeholder: 'Inherit theme color',
+      },
     };
 
     const SETTINGS_GROUPS = [
       { title: 'Summary generation', fields: ['enabled', 'provider', 'model'] },
-      { title: 'Summary appearance', fields: ['summaryFontFamily', 'summaryFontSize', 'summaryFontWeight', 'summaryFontStyle', 'summaryLineHeight'], preview: 'appearance' },
+      { title: 'Summary appearance', fields: ['summaryFontFamily', 'summaryFontSize', 'summaryFontWeight', 'summaryFontStyle', 'summaryLineHeight', 'summaryColor'], preview: 'appearance' },
       { title: 'Input and output', fields: ['maxInputChars', 'maxOutputTokens', 'minChars', 'maxProgressChars'] },
       { title: 'Costs and reliability', fields: ['timeoutMs', 'maxCallsPerSession', 'maxCallsTotal'] },
       { title: 'Rate limiting', fields: ['rateLimit', 'rateWindowMs', 'rateRetryMs'] },
@@ -517,7 +534,7 @@ window.__ModuleLoader__.load({
 .ts-line{display:block}
 .ts-summary{font-family:var(--ts-summary-font-family,inherit);font-size:var(--ts-summary-font-size,13px);
   font-weight:var(--ts-summary-font-weight,400);font-style:var(--ts-summary-font-style,normal);
-  line-height:var(--ts-summary-line-height,21px)}
+  line-height:var(--ts-summary-line-height,21px);color:var(--ts-summary-color,var(--dsw-alias-label-primary,#d6d6d6))}
 .ts-preview{opacity:.72;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .ts-pending{opacity:.6;font-style:italic}
 .ts-error{opacity:.5;font-size:12px}
@@ -546,6 +563,11 @@ window.__ModuleLoader__.load({
 .ts-appearance-preview{display:flex;flex-direction:column;gap:6px;min-width:0;padding:12px 0;border-bottom:0.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.16))}
 .ts-appearance-preview-card{min-width:0;padding:10px 12px;border:0.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.16));border-radius:var(--dsw-radius-md,8px);background:var(--dsw-alias-bg-layer-3,#1b1b1b);overflow:hidden}
 .ts-appearance-preview-text{display:block;overflow-wrap:anywhere;color:var(--dsw-alias-label-primary,#d6d6d6)}
+.ts-color-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.ts-color-picker{flex:none;width:34px;height:34px;padding:2px;box-sizing:border-box;border:0.5px solid var(--dsw-alias-border-l4,rgba(127,127,127,.35));border-radius:var(--dsw-radius-md,8px);background:var(--dsw-alias-bg-layer-3,#1b1b1b);cursor:pointer}
+.ts-color-picker:disabled{opacity:.5;cursor:default}
+.ts-color-input{flex:1;min-width:150px}
+.ts-color-reset{flex:none;padding:5px 10px;font-size:12px}
 .ts-settings-notice{margin:0;font-size:12px;line-height:1.5;color:var(--dsw-alias-label-tertiary,#6f737a)}
 .ts-settings-footer{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-top:16px}
 .ts-settings-status{flex:1;min-width:160px;margin:0;font-size:12px;line-height:1.5;color:var(--dsw-alias-label-secondary,#8b8f96)}
@@ -872,6 +894,12 @@ window.__ModuleLoader__.load({
           continue;
         }
         const text = draft[key] === undefined || draft[key] === null ? '' : String(draft[key]).trim();
+        if (spec.kind === 'color') {
+          if (text === '') values[key] = '';
+          else if (HEX_COLOR.test(text)) values[key] = text;
+          else errors[key] = 'Enter a 6-digit hex color such as #d6d6d6, or leave empty to inherit the theme color.';
+          continue;
+        }
         if (spec.kind === 'select') {
           const allowed = spec.options.some((option) => option.value === text);
           if (allowed) values[key] = text;
@@ -915,6 +943,8 @@ window.__ModuleLoader__.load({
         lineHeight: `${pick('summaryLineHeight')}px`,
       };
       if (family !== '') style.fontFamily = family;
+      const color = pick('summaryColor');
+      if (color !== '') style.color = color;
       return style;
     }
 
@@ -1128,6 +1158,43 @@ window.__ModuleLoader__.load({
               h('p', { className: 'ts-settings-hint' }, spec.hint)));
         }
         const messageId = `${id}-message`;
+        if (spec.kind === 'color') {
+          const color = draft[key] === undefined || draft[key] === null ? '' : String(draft[key]).trim();
+          const swatch = HEX_COLOR.test(color) ? color.toLowerCase() : THEME_COLOR_SWATCH;
+          return h('div', { key, className: 'ts-settings-field' },
+            h('label', { className: 'ts-settings-label', htmlFor: id }, spec.label),
+            h('div', { className: 'ts-color-row' },
+              h('input', {
+                type: 'color',
+                className: 'ts-color-picker',
+                value: swatch,
+                disabled,
+                'aria-label': 'Pick summary text color',
+                'aria-describedby': messageId,
+                onChange: (event) => edit(key, event.target.value),
+              }),
+              h('input', {
+                id,
+                className: 'ts-settings-input ts-color-input',
+                type: 'text',
+                value: draft[key],
+                placeholder: spec.placeholder === undefined ? '' : spec.placeholder,
+                maxLength: 7,
+                disabled,
+                'aria-invalid': error === undefined ? undefined : true,
+                'aria-describedby': messageId,
+                onChange: (event) => edit(key, event.target.value),
+              }),
+              h('button', {
+                type: 'button',
+                className: 'ts-settings-button ts-settings-button-secondary ts-color-reset',
+                disabled: disabled || color === '',
+                onClick: () => edit(key, ''),
+              }, 'Use theme color')),
+            error === undefined
+              ? h('p', { id: messageId, className: 'ts-settings-hint' }, spec.hint)
+              : h('p', { id: messageId, className: 'ts-settings-error' }, error));
+        }
         if (spec.kind === 'select') {
           return h('div', { key, className: 'ts-settings-field' },
             h('label', { className: 'ts-settings-label', htmlFor: id }, spec.label),

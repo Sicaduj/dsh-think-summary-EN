@@ -188,6 +188,7 @@ const DEFAULT_SETTINGS_VALUE = {
   summaryFontWeight: '400',
   summaryFontStyle: 'normal',
   summaryLineHeight: 21,
+  summaryColor: '',
   cacheFile: '',
 };
 
@@ -589,6 +590,10 @@ test('summary appearance preview reflects unsaved draft typography and Discard r
     .props.onChange({ target: { value: '26' } });
   await tick();
   tree = renderer.render();
+  findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-summaryColor')
+    .props.onChange({ target: { value: '#ffcc00' } });
+  await tick();
+  tree = renderer.render();
   preview = findNode(tree, (node) => node.props.className === 'ts-appearance-preview-text');
   assert.deepEqual(JSON.parse(JSON.stringify(preview.props.style)), {
     fontFamily: 'Georgia, serif',
@@ -596,6 +601,7 @@ test('summary appearance preview reflects unsaved draft typography and Discard r
     fontWeight: '700',
     fontStyle: 'italic',
     lineHeight: '26px',
+    color: '#ffcc00',
   });
   assert.equal(client.configForm.mutateCalls.length, 0, 'preview updates before anything is saved');
 
@@ -604,13 +610,22 @@ test('summary appearance preview reflects unsaved draft typography and Discard r
     .props.onChange({ target: { value: '5' } });
   await tick();
   tree = renderer.render();
+  findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-summaryColor')
+    .props.onChange({ target: { value: '#12' } });
+  await tick();
+  tree = renderer.render();
   preview = findNode(tree, (node) => node.props.className === 'ts-appearance-preview-text');
   assert.equal(preview.props.style.fontSize, '13px');
+  assert.equal(preview.props.style.color, undefined, 'invalid color falls back to inheriting the theme color');
   assert.equal(findNode(tree, (node) => node.tag === 'button' && collectText(node) === 'Save changes').props.disabled, true);
 
   // A valid draft saves, then a new unsaved draft can be discarded back to the saved preview.
   findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-summaryFontSize')
     .props.onChange({ target: { value: '18' } });
+  await tick();
+  tree = renderer.render();
+  findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-summaryColor')
+    .props.onChange({ target: { value: '#ffcc00' } });
   await tick();
   tree = renderer.render();
   findNode(tree, (node) => node.tag === 'button' && collectText(node) === 'Save changes').props.onClick();
@@ -630,6 +645,52 @@ test('summary appearance preview reflects unsaved draft typography and Discard r
   preview = findNode(tree, (node) => node.props.className === 'ts-appearance-preview-text');
   assert.equal(preview.props.style.fontFamily, 'Georgia, serif');
   assert.equal(preview.props.style.fontSize, '18px');
+  assert.equal(preview.props.style.color, '#ffcc00');
+});
+
+test('summary color control supports the picker, hex text, validation, and theme reset', async () => {
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const client = loadClient();
+  const renderer = client.mountSettings();
+  renderer.render();
+  await tick();
+  let tree = renderer.render();
+  let text = findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-summaryColor');
+  let picker = findNode(tree, (node) => node.tag === 'input' && node.props.type === 'color');
+  let reset = findNode(tree, (node) => node.tag === 'button' && collectText(node) === 'Use theme color');
+  assert.equal(text.props.value, '');
+  assert.equal(picker.props.value, '#d6d6d6');
+  assert.equal(reset.props.disabled, true);
+
+  picker.props.onChange({ target: { value: '#ffcc00' } });
+  await tick();
+  tree = renderer.render();
+  text = findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-summaryColor');
+  picker = findNode(tree, (node) => node.tag === 'input' && node.props.type === 'color');
+  reset = findNode(tree, (node) => node.tag === 'button' && collectText(node) === 'Use theme color');
+  assert.equal(text.props.value, '#ffcc00');
+  assert.equal(picker.props.value, '#ffcc00');
+  assert.equal(reset.props.disabled, false);
+  assert.equal(findNode(tree, (node) => node.tag === 'button' && collectText(node) === 'Save changes').props.disabled, false);
+
+  text.props.onChange({ target: { value: '#12' } });
+  await tick();
+  tree = renderer.render();
+  picker = findNode(tree, (node) => node.tag === 'input' && node.props.type === 'color');
+  assert.equal(picker.props.value, '#d6d6d6', 'invalid hex falls back to the theme swatch');
+  assert.match(collectText(tree), /Enter a 6-digit hex color such as #d6d6d6, or leave empty to inherit the theme color\./);
+  assert.equal(findNode(tree, (node) => node.tag === 'button' && collectText(node) === 'Save changes').props.disabled, true);
+
+  findNode(tree, (node) => node.tag === 'button' && collectText(node) === 'Use theme color').props.onClick();
+  await tick();
+  tree = renderer.render();
+  text = findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-summaryColor');
+  picker = findNode(tree, (node) => node.tag === 'input' && node.props.type === 'color');
+  reset = findNode(tree, (node) => node.tag === 'button' && collectText(node) === 'Use theme color');
+  assert.equal(text.props.value, '');
+  assert.equal(picker.props.value, '#d6d6d6');
+  assert.equal(reset.props.disabled, true);
+  assert.equal(findNode(tree, (node) => node.tag === 'button' && collectText(node) === 'Save changes').props.disabled, true);
 });
 
 test('summary appearance settings save together and update only summary CSS variables live', async () => {
@@ -640,6 +701,7 @@ test('summary appearance settings save together and update only summary CSS vari
   assert.equal(client.rootStyleValues.get('--ts-summary-font-style'), 'normal');
   assert.equal(client.rootStyleValues.get('--ts-summary-line-height'), '21px');
   assert.equal(client.rootStyleValues.has('--ts-summary-font-family'), false);
+  assert.equal(client.rootStyleValues.has('--ts-summary-color'), false);
 
   const renderer = client.mountSettings();
   renderer.render();
@@ -665,6 +727,10 @@ test('summary appearance settings save together and update only summary CSS vari
     .props.onChange({ target: { value: '26' } });
   await new Promise((resolve) => setTimeout(resolve, 0));
   tree = renderer.render();
+  findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-summaryColor')
+    .props.onChange({ target: { value: '#ffcc00' } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  tree = renderer.render();
   findNode(tree, (node) => node.tag === 'button' && collectText(node) === 'Save changes').props.onClick();
   await new Promise((resolve) => setTimeout(resolve, 0));
   await new Promise((resolve) => setTimeout(resolve, 0));
@@ -677,6 +743,7 @@ test('summary appearance settings save together and update only summary CSS vari
       { op: 'set', path: ['summaryFontWeight'], value: '700' },
       { op: 'set', path: ['summaryFontStyle'], value: 'italic' },
       { op: 'set', path: ['summaryLineHeight'], value: 26 },
+      { op: 'set', path: ['summaryColor'], value: '#ffcc00' },
     ],
     expectedRevision: 1,
   });
@@ -685,6 +752,7 @@ test('summary appearance settings save together and update only summary CSS vari
   assert.equal(client.rootStyleValues.get('--ts-summary-font-weight'), '700');
   assert.equal(client.rootStyleValues.get('--ts-summary-font-style'), 'italic');
   assert.equal(client.rootStyleValues.get('--ts-summary-line-height'), '26px');
+  assert.equal(client.rootStyleValues.get('--ts-summary-color'), '#ffcc00');
   assert.match(collectText(tree), /Settings saved\./);
 
   // External live updates reuse the same CSS variables and clear the family when empty.
@@ -697,6 +765,7 @@ test('summary appearance settings save together and update only summary CSS vari
       summaryFontWeight: '500',
       summaryFontStyle: 'normal',
       summaryLineHeight: 24,
+      summaryColor: '',
     },
     revision: configForm.getSnapshot().revision + 1,
   });
@@ -705,6 +774,7 @@ test('summary appearance settings save together and update only summary CSS vari
   assert.equal(client.rootStyleValues.get('--ts-summary-font-weight'), '500');
   assert.equal(client.rootStyleValues.get('--ts-summary-font-style'), 'normal');
   assert.equal(client.rootStyleValues.get('--ts-summary-line-height'), '24px');
+  assert.equal(client.rootStyleValues.has('--ts-summary-color'), false);
 });
 
 test('summary typography class is scoped to summary text, not the heading or expanded raw reasoning', async () => {

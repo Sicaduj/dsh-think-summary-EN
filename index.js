@@ -65,6 +65,7 @@ const DEFAULTS = {
   summaryFontWeight: '400',
   summaryFontStyle: 'normal',
   summaryLineHeight: 21,
+  summaryColor: '',
   // Disk cache location (empty string means memory only).
   cacheFile: '',
 };
@@ -185,6 +186,11 @@ export const Config = Schema.object({
     .step(1)
     .default(DEFAULTS.summaryLineHeight)
     .description('Line height in pixels for the Thinking summary text. Default: 21.')
+    .volatile(),
+  summaryColor: Schema.string()
+    .pattern(/^(?:#[0-9a-fA-F]{6})?$/u)
+    .default(DEFAULTS.summaryColor)
+    .description('Text color for the Thinking summary as a six-digit hex value, for example #d6d6d6. Leave empty to inherit the theme text color.')
     .volatile(),
   cacheFile: Schema.string()
     .default(DEFAULTS.cacheFile)
