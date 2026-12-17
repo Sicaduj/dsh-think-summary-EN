@@ -167,6 +167,7 @@ test('bundle configuration declares the English plugin, DeepSeek Flash route, an
   assert.match(patch, /summaryFontWeight:\s*'400'/);
   assert.match(patch, /summaryFontStyle:\s*normal/);
   assert.match(patch, /summaryLineHeight:\s*21/);
+  assert.match(patch, /summaryColor:\s*''/);
 
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   assert.equal(pkg.name, 'dsh-think-summary-en');
@@ -196,6 +197,7 @@ test('Config schema exposes the defaults as volatile fields and rejects invalid 
   assert.equal(parsed.summaryFontWeight.get(), '400');
   assert.equal(parsed.summaryFontStyle.get(), 'normal');
   assert.equal(parsed.summaryLineHeight.get(), 21);
+  assert.equal(parsed.summaryColor.get(), '');
   // cacheFile stays a plain boot-time value and is not an editable volatile field.
   assert.equal(parsed.cacheFile, '');
   assert.throws(() => Config({ maxInputChars: 5 }), /maxInputChars/);
@@ -214,6 +216,9 @@ test('Config schema exposes the defaults as volatile fields and rejects invalid 
   assert.throws(() => Config({ summaryFontStyle: 'oblique' }), /summaryFontStyle/);
   assert.throws(() => Config({ summaryLineHeight: 11 }), /summaryLineHeight/);
   assert.throws(() => Config({ summaryLineHeight: 73 }), /summaryLineHeight/);
+  assert.throws(() => Config({ summaryColor: 'red' }), /summaryColor/);
+  assert.throws(() => Config({ summaryColor: '#fff' }), /summaryColor/);
+  assert.throws(() => Config({ summaryColor: '#12345g' }), /summaryColor/);
   assert.equal(Config({ minChars: 300 }).minChars.get(), 300);
   assert.equal(Config({ maxProgressChars: 600 }).maxProgressChars.get(), 600);
   assert.equal(Config({ rateLimit: 120 }).rateLimit.get(), 120);
@@ -225,12 +230,14 @@ test('Config schema exposes the defaults as volatile fields and rejects invalid 
     summaryFontWeight: '700',
     summaryFontStyle: 'italic',
     summaryLineHeight: 26,
+    summaryColor: '#ffcc00',
   });
   assert.equal(styled.summaryFontFamily.get(), 'Georgia, serif');
   assert.equal(styled.summaryFontSize.get(), 18);
   assert.equal(styled.summaryFontWeight.get(), '700');
   assert.equal(styled.summaryFontStyle.get(), 'italic');
   assert.equal(styled.summaryLineHeight.get(), 26);
+  assert.equal(styled.summaryColor.get(), '#ffcc00');
   const custom = Config({ provider: 'custom-route', model: 'custom-model', maxInputChars: 8000 });
   assert.equal(custom.provider.get(), 'custom-route');
   assert.equal(custom.model.get(), 'custom-model');

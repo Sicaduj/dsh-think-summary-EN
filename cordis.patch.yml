@@ -25,3 +25,4 @@
         summaryFontWeight: '400'
         summaryFontStyle: normal
         summaryLineHeight: 21
+        summaryColor: ''

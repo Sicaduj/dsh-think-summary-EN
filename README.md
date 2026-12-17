@@ -79,7 +79,7 @@ The page edits the live plugin configuration through DSH's shared configuration 
 - per-window summary request count, rate window length, and paused retry interval
 - per-call timeout
 - per-session and per-process call ceilings
-- summary typography: font family, font size, font weight, font style, and line height
+- summary typography: font family, font size, font weight, font style, line height, and text color
 
 Only changed fields are written when you choose **Save changes**. Changes are validated in the
 browser and again by the host schema, apply immediately without restarting the plugin, and are
@@ -118,6 +118,7 @@ Use the Settings page above, or override values directly in your profile's `cord
     summaryFontWeight: '400'          # 300, 400, 500, 600, 700, or 800
     summaryFontStyle: normal          # normal or italic
     summaryLineHeight: 21             # summary line height in pixels (12-72)
+    summaryColor: ''                  # hex text color, e.g. '#d6d6d6'; empty inherits the theme color
 ```
 
 | Key | Default | Settings UI | Meaning |
@@ -138,6 +139,7 @@ Use the Settings page above, or override values directly in your profile's `cord
 | `summaryFontWeight` | `'400'` | Yes (300, 400, 500, 600, 700, 800) | Summary text weight. |
 | `summaryFontStyle` | `normal` | Yes (`normal`, `italic`) | Summary text style. |
 | `summaryLineHeight` | `21` | Yes (12–72) | Summary line height in pixels. |
+| `summaryColor` | `''` (inherit) | Yes (6-digit hex or empty) | Summary text color, e.g. `#d6d6d6`; empty inherits the theme text color. |
 | `cacheFile` | `~/.dsh/storages/think-summary-en/cache.json` | No (profile file only) | Persisted cache; read at startup. |
 
 Typography settings affect only the summary text block under the Thinking heading, plus the
@@ -145,7 +147,9 @@ collapsed fallback preview when no summary is available. The Thinking heading, s
 and the expanded raw reasoning keep Harness's own styling. Leave **Summary font family** empty to
 inherit the UI font, or enter a CSS family list such as `Georgia, 'Times New Roman', serif`.
 The **Summary appearance** card includes a live preview block that uses the current unsaved
-draft values, so font family, size, weight, style, and line height can be checked before saving.
+draft values, so font family, size, weight, style, line height, and color can be checked before
+saving. The color control combines a native picker, a hex text field, and **Use theme color** to
+return to inheriting the active theme's text color.
 
 The host automatically selects the configured model's lowest reasoning effort. On
 `deepseek-official/deepseek-flash` that is `off`, which keeps the summary call cheap and fast.
