@@ -15,13 +15,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Editable **Rate limiting** settings for the client sliding window: `rateLimit` (default 60,
   range 1–10000), `rateWindowMs` (default 600000 ms, range 1000–3600000), and `rateRetryMs`
   (default 60000 ms, range 1000–600000). The browser follows live settings-form updates.
+- Editable **Concurrency** settings: `maxConcurrentRequests` (default 3, range 1–64) caps
+  simultaneous browser summary requests, and `maxConcurrentCalls` (default 2, range 1–64) caps
+  simultaneous host calls to the configured model. Excess work waits in a FIFO queue, and saved
+  changes apply live.
 - Editable **Summary appearance** settings for the Thinking summary text only: font family
   (optional CSS `font-family`, empty inherits the UI font), font size, font weight, font style,
   line height, and text color (optional 6-digit hex color, empty inherits the theme text color).
   The heading, status labels, and expanded raw reasoning keep their original styling. The
   Summary appearance card includes a live preview that reflects the unsaved draft values before
   Save, and reverts to the saved values when Discard is chosen. Changes save through the
-  volatile host Config and update CSS variables live.
+  volatile host Config and update rendered rows live.
+
+### Fixed
+
+- Saved summary appearance settings now render on Thinking summaries in chat. Rendered rows
+  receive the same inline typography and color styles as the Settings preview instead of
+  relying on root CSS variables that did not take effect in the conversation view.
 
 ## [0.5.0] - 2026-12-17
 

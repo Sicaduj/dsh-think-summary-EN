@@ -23,8 +23,9 @@ Mitigations:
 - requests are rejected unless they originate from loopback;
 - request bodies are capped at 512 KB;
 - `summarize` requires `POST`;
-- at most two model calls run concurrently, and both a per-session and a per-process call
-  ceiling apply;
+- at most `maxConcurrentCalls` model calls run concurrently (default two), at most
+  `maxConcurrentRequests` browser requests are in flight (default three), and both a per-session
+  and a per-process call ceiling apply;
 - if Harness exposes `connection.requestRejection`, it is consulted first.
 
 A local process running as your user can still call `summarize` and consume budget up to those

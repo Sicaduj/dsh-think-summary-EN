@@ -32,8 +32,10 @@ const ROUTE = '/dsh-think-summary';
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 /** Request body cap so a local process cannot exhaust memory with one huge JSON body. */
 const MAX_BODY_BYTES = 512 * 1024;
-/** Maximum simultaneous model calls, to avoid exhausting quota. */
-const MAX_CONCURRENT_CALLS = 2;
+/** Default maximum simultaneous model calls, to avoid exhausting quota. */
+const DEFAULT_MAX_CONCURRENT_CALLS = 2;
+/** Default maximum simultaneous browser summary requests. */
+const DEFAULT_MAX_CONCURRENT_REQUESTS = 3;
 /** Maximum length of the progress sentence(s) returned to the client. */
 const MAX_PROGRESS_CHARS = 240;
 
@@ -59,6 +61,9 @@ const DEFAULTS = {
   rateLimit: 60,
   rateWindowMs: 10 * 60 * 1000,
   rateRetryMs: 60 * 1000,
+  // Concurrency gates: browser requests and host model calls.
+  maxConcurrentRequests: DEFAULT_MAX_CONCURRENT_REQUESTS,
+  maxConcurrentCalls: DEFAULT_MAX_CONCURRENT_CALLS,
   // Typography for the Thinking summary block (client-side presentation only).
   summaryFontFamily: '',
   summaryFontSize: 13,
@@ -159,6 +164,20 @@ export const Config = Schema.object({
     .step(1)
     .default(DEFAULTS.rateRetryMs)
     .description('How long a rate-limited row waits before retrying, in milliseconds. Default: 60000 (1 minute).')
+    .volatile(),
+  maxConcurrentRequests: Schema.number()
+    .min(1)
+    .max(64)
+    .step(1)
+    .default(DEFAULTS.maxConcurrentRequests)
+    .description('Maximum simultaneous summary requests the browser may have in flight. Default: 3.')
+    .volatile(),
+  maxConcurrentCalls: Schema.number()
+    .min(1)
+    .max(64)
+    .step(1)
+    .default(DEFAULTS.maxConcurrentCalls)
+    .description('Maximum simultaneous summary calls to the configured model. Default: 2.')
     .volatile(),
   summaryFontFamily: Schema.string()
     .max(200)
@@ -435,6 +454,19 @@ export function apply(ctx, config = {}) {
   function makeSummarizer(llm) {
     let running = 0;
     const waiting = [];
+    /** Read the live concurrency gate so Settings edits apply without a restart. */
+    function concurrencyLimit() {
+      const number = Number(option('maxConcurrentCalls'));
+      return Number.isFinite(number) && number >= 1
+        ? Math.min(64, Math.floor(number))
+        : DEFAULT_MAX_CONCURRENT_CALLS;
+    }
+    function drain() {
+      while (running < concurrencyLimit() && waiting.length > 0) {
+        const next = waiting.shift();
+        next();
+      }
+    }
     /** Concurrency gate: excess calls wait instead of hitting the quota at once. */
     function withSlot(task) {
       return new Promise((resolve, reject) => {
@@ -442,12 +474,11 @@ export function apply(ctx, config = {}) {
           running += 1;
           task().then(resolve, reject).finally(() => {
             running -= 1;
-            const next = waiting.shift();
-            if (next !== undefined) next();
+            drain();
           });
         };
-        if (running < MAX_CONCURRENT_CALLS) run();
-        else waiting.push(run);
+        waiting.push(run);
+        drain();
       });
     }
 
@@ -568,6 +599,8 @@ export function apply(ctx, config = {}) {
           rateLimit: option('rateLimit'),
           rateWindowMs: option('rateWindowMs'),
           rateRetryMs: option('rateRetryMs'),
+          maxConcurrentRequests: option('maxConcurrentRequests'),
+          maxConcurrentCalls: option('maxConcurrentCalls'),
           cached: cache.size,
           calls: [...calls.values()].reduce((a, b) => a + b, 0),
         };

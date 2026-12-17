@@ -183,6 +183,8 @@ const DEFAULT_SETTINGS_VALUE = {
   rateLimit: 60,
   rateWindowMs: 600000,
   rateRetryMs: 60000,
+  maxConcurrentRequests: 3,
+  maxConcurrentCalls: 2,
   summaryFontFamily: '',
   summaryFontSize: 13,
   summaryFontWeight: '400',
@@ -456,7 +458,7 @@ test('registers a Think Summary settings section with English fields and default
   await new Promise((resolve) => setTimeout(resolve, 0));
   const tree = renderer.render();
   const text = collectText(tree);
-  for (const expected of ['Think Summary', 'Summary generation', 'Provider', 'Model', 'Input and output', 'Costs and reliability', 'Rate limiting', 'Maximum summary characters', 'Requests per rate window', 'Rate window (ms)', 'Paused retry interval (ms)', 'Save changes', 'Discard']) {
+  for (const expected of ['Think Summary', 'Summary generation', 'Provider', 'Model', 'Input and output', 'Costs and reliability', 'Rate limiting', 'Concurrency', 'Maximum summary characters', 'Requests per rate window', 'Rate window (ms)', 'Paused retry interval (ms)', 'Simultaneous browser requests', 'Simultaneous model calls', 'Save changes', 'Discard']) {
     assert.match(text, new RegExp(expected.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   }
   const provider = findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-provider');
@@ -466,6 +468,8 @@ test('registers a Think Summary settings section with English fields and default
   const rateLimit = findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-rateLimit');
   const rateWindow = findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-rateWindowMs');
   const rateRetry = findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-rateRetryMs');
+  const maxConcurrentRequests = findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-maxConcurrentRequests');
+  const maxConcurrentCalls = findNode(tree, (node) => node.tag === 'input' && node.props.id === 'ts-setting-maxConcurrentCalls');
   assert.equal(provider.props.value, 'deepseek-official');
   assert.equal(model.props.value, 'deepseek-flash');
   assert.equal(maxInput.props.value, '12000');
@@ -473,6 +477,8 @@ test('registers a Think Summary settings section with English fields and default
   assert.equal(rateLimit.props.value, '60');
   assert.equal(rateWindow.props.value, '600000');
   assert.equal(rateRetry.props.value, '60000');
+  assert.equal(maxConcurrentRequests.props.value, '3');
+  assert.equal(maxConcurrentCalls.props.value, '2');
   const saveButton = findNode(tree, (node) => node.tag === 'button' && collectText(node) === 'Save changes');
   assert.equal(saveButton.props.disabled, true, 'save is disabled until a field changes');
 });
@@ -811,6 +817,90 @@ test('summary typography class is scoped to summary text, not the heading or exp
   const fallbackTree = fallbackRenderer.render();
   assert.ok(findNode(fallbackTree, (node) => node.props.className === 'ts-preview ts-summary'),
     'the collapsed raw preview should use the summary typography class');
+});
+
+test('saved summary appearance is applied inline to rendered summaries and updates live', async () => {
+  const configForm = createFakeConfigForm({
+    ...DEFAULT_SETTINGS_VALUE,
+    summaryFontFamily: 'Georgia, serif',
+    summaryFontSize: 18,
+    summaryFontWeight: '700',
+    summaryFontStyle: 'italic',
+    summaryLineHeight: 26,
+    summaryColor: '#cc0f0f',
+  });
+  const client = loadClient({ configForm });
+  const renderer = client.mount(stepProps({ status: 'done' }));
+  renderer.render();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  let tree = renderer.render();
+  let summary = findNode(tree, (node) => node.props.className === 'ts-lines ts-summary');
+  assert.ok(summary, 'settled summary should render');
+  assert.deepEqual(JSON.parse(JSON.stringify(summary.props.style)), {
+    fontSize: '18px',
+    fontWeight: '700',
+    fontStyle: 'italic',
+    lineHeight: '26px',
+    fontFamily: 'Georgia, serif',
+    color: '#cc0f0f',
+  });
+
+  configForm.setSnapshot({
+    ...configForm.getSnapshot(),
+    value: {
+      ...configForm.getSnapshot().value,
+      summaryFontSize: 20,
+      summaryColor: '#11aa22',
+      summaryFontStyle: 'normal',
+    },
+    revision: configForm.getSnapshot().revision + 1,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  tree = renderer.render();
+  summary = findNode(tree, (node) => node.props.className === 'ts-lines ts-summary');
+  assert.equal(summary.props.style.color, '#11aa22');
+  assert.equal(summary.props.style.fontSize, '20px');
+  assert.equal(summary.props.style.fontStyle, 'normal');
+});
+
+test('maxConcurrentRequests gates browser summary requests and follows live settings', async () => {
+  const gates = [];
+  const started = [];
+  const fetchImpl = async (_url, options) => {
+    started.push(options.body);
+    return new Promise((resolve) => {
+      gates.push(() => resolve({
+        ok: true,
+        status: 200,
+        async json() { return { bullets: ['I checked the queued request and will continue.'] }; },
+      }));
+    });
+  };
+  const configForm = createFakeConfigForm({ ...DEFAULT_SETTINGS_VALUE, maxConcurrentRequests: 2 });
+  const client = loadClient({ configForm, fetchImpl });
+  const texts = [0, 1, 2].map((index) => `${LONG_REASONING} Step ${index}.`);
+  const renderers = texts.map((text) => {
+    const renderer = client.mount(stepProps({ status: 'done', blocks: [{ kind: 'reasoning', text }] }));
+    renderer.render();
+    return renderer;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(started.length, 2, 'only two browser requests should start under the saved limit');
+
+  configForm.setSnapshot({
+    ...configForm.getSnapshot(),
+    value: { ...configForm.getSnapshot().value, maxConcurrentRequests: 3 },
+    revision: configForm.getSnapshot().revision + 1,
+  });
+  assert.equal(started.length, 3, 'raising the live limit should drain the queued request');
+  while (gates.length > 0) {
+    gates.shift()();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  for (const renderer of renderers) renderer.render();
+  assert.equal(started.length, 3);
 });
 
 test('invalid settings show a field error and disable save; Discard restores the accepted value', async () => {
