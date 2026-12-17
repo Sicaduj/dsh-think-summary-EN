@@ -75,7 +75,8 @@ The page edits the live plugin configuration through DSH's shared configuration 
 
 - provider and model
 - enable/disable summaries
-- maximum input characters, maximum output tokens, and minimum input characters
+- maximum input characters, maximum output tokens, maximum summary characters, and minimum input characters
+- per-window summary request count, rate window length, and paused retry interval
 - per-call timeout
 - per-session and per-process call ceilings
 
@@ -92,6 +93,7 @@ The bundle row lives in `cordis.patch.yml` and uses the official DeepSeek API ro
 - **Provider:** `deepseek-official` (displayed as **DeepSeek API**)
 - **Model:** `deepseek-flash` (displayed as **DeepSeek-V4.1-Flash**)
 - **Maximum input:** `maxInputChars: 12000`
+- **Maximum summary:** `maxProgressChars: 240`
 
 Use the Settings page above, or override values directly in your profile's `cordis.patch.yml`:
 
@@ -104,8 +106,12 @@ Use the Settings page above, or override values directly in your profile's `cord
     enabled: true                     # master switch; false = no model calls
     maxOutputTokens: 2000             # budget for reasoning + answer tokens
     maxInputChars: 12000              # longer traces are clamped head+tail
+    maxProgressChars: 240             # summary output is trimmed at a word boundary
     maxCallsPerSession: 300           # per-session cost ceiling
     maxCallsTotal: 600                # per-process cost ceiling
+    rateLimit: 60                     # browser requests allowed per rate window
+    rateWindowMs: 600000              # sliding window length (10 minutes)
+    rateRetryMs: 60000                # paused-row retry interval (1 minute)
 ```
 
 | Key | Default | Settings UI | Meaning |
@@ -116,6 +122,10 @@ Use the Settings page above, or override values directly in your profile's `cord
 | `maxOutputTokens` | `2000` | Yes (50–32768) | Total completion budget. |
 | `timeoutMs` | `25000` | Yes (1000–300000) | Per-call timeout. |
 | `minChars` | `160` | Yes (160–100000) | Steps shorter than this are not summarized; 160 is the enforced floor. |
+| `maxProgressChars` | `240` | Yes (40–4000) | Progress summaries longer than this are trimmed at a word boundary with an ellipsis. |
+| `rateLimit` | `60` | Yes (1–10000) | Browser summary requests allowed per sliding rate window. |
+| `rateWindowMs` | `600000` | Yes (1000–3600000) | Length of the client-side sliding rate window in milliseconds. |
+| `rateRetryMs` | `60000` | Yes (1000–600000) | Wait before a rate-limited row retries, in milliseconds. |
 | `maxCallsPerSession` / `maxCallsTotal` | `300` / `600` | Yes (0–10000 / 0–100000) | Hard cost ceilings; 0 disables calls. |
 | `cacheFile` | `~/.dsh/storages/think-summary-en/cache.json` | No (profile file only) | Persisted cache; read at startup. |
 
@@ -141,13 +151,14 @@ browser                                              host process
   `reasoning` / `image`; tool calls stay separate nodes).
 - A summary is requested only when a step **settles**, never mid-stream.
 - The host prompt asks for one or two natural English progress sentences about an English
-  reasoning trace, with at most 45 words, no bullets, no code, and no Markdown. The parser also
-  strips accidental lists, headings, code fences, and labels such as `Progress:`, keeps the
-  first two sentences, preserves decimals and common abbreviations, and caps the result at 240
-  characters on a word boundary.
-- Summaries are keyed by a SHA-1 of the prompt version plus the clamped reasoning text, so
-  identical text is never billed twice and stale Chinese summaries are not reused. The cache
-  survives restarts.
+  reasoning trace within the configured `maxProgressChars` (default 240), with no bullets, no
+  code, and no Markdown. The parser also strips accidental lists, headings, code fences, and
+  labels such as `Progress:`, keeps the first two sentences, preserves decimals and common
+  abbreviations, and caps the result at `maxProgressChars` on a word boundary.
+- Summaries are keyed by a SHA-1 of the prompt version, the non-default progress character cap,
+  and the clamped reasoning text, so identical text is never billed twice, changing
+  `maxProgressChars` regenerates summaries at the new length, and stale Chinese summaries are
+  not reused. The cache survives restarts.
 - Runtime preferences are declared as volatile fields in the exported `Config` schema. The
   Settings page edits them through DSH's `configForms` service, and the host reads the current
   values on every request so saved changes apply without restarting the plugin.
@@ -164,10 +175,12 @@ caps exist on purpose. Lower `maxCallsPerSession`, `maxCallsTotal`, or `maxInput
 Rows older than three hours are not backfilled, so opening an old session does not trigger a
 wave of calls.
 
-The client also rate-limits itself with a **sliding window of 60 requests per 10 minutes**.
-When the window is full the row shows `Summary paused` and recovers automatically once the
-window slides. Host-side `skipped` answers (budget exhausted or disabled) suppress retries
-for ten minutes, so scrolling a row in and out does not re-hit the endpoint.
+The client also rate-limits itself with a configurable **sliding window**, by default 60
+requests per 10 minutes (`rateLimit` and `rateWindowMs` above). When the window is full the
+row shows `Summary paused` and retries after `rateRetryMs` (default 60 seconds), recovering
+automatically once the window slides. Host-side `skipped` answers (budget exhausted or
+disabled) suppress retries for ten minutes, so scrolling a row in and out does not re-hit the
+endpoint.
 
 ## Privacy and security
 
@@ -209,6 +222,7 @@ for ten minutes, so scrolling a row in and out does not re-hit the endpoint.
 | --- | --- |
 | No progress lines anywhere | Is the plugin enabled? Check `curl http://127.0.0.1:<port>/dsh-think-summary/status` |
 | Row shows `Summary paused` | Hover for the reason: rate window (wait for it to slide) or budget (raise the host ceilings) |
+| Summary ends with `…` too early | Raise **Maximum summary characters** (`maxProgressChars`, default 240) in Settings |
 | `skipped: budget` | Raise `maxCallsPerSession` / `maxCallsTotal` |
 | `Summary output exceeded the maximum token limit` in the host log | Raise `maxOutputTokens` or lower `maxInputChars` |
 | Summaries stop after a Harness update | Open an issue with the Harness version and the console error |

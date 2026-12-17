@@ -4,6 +4,18 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Editable **Maximum summary characters** setting (`maxProgressChars`, default 240, range
+  40–4000) in Settings → Think Summary, exposed as a volatile host Config field. The summary
+  prompt and output parser both honor the current value, and the cache key changes when a
+  non-default cap is used so a raised limit regenerates previously trimmed summaries.
+- Editable **Rate limiting** settings for the client sliding window: `rateLimit` (default 60,
+  range 1–10000), `rateWindowMs` (default 600000 ms, range 1000–3600000), and `rateRetryMs`
+  (default 60000 ms, range 1000–600000). The browser follows live settings-form updates.
+
 ## [0.5.0] - 2026-12-17
 
 ### Added

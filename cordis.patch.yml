@@ -13,3 +13,9 @@
         maxOutputTokens: 2000
         # Longer English reasoning traces are clamped head+tail.
         maxInputChars: 12000
+        # Progress summaries longer than this are trimmed at a word boundary.
+        maxProgressChars: 240
+        # Client-side rate limit: 60 summary requests per 10 minutes.
+        rateLimit: 60
+        rateWindowMs: 600000
+        rateRetryMs: 60000
