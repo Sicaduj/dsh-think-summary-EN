@@ -59,6 +59,12 @@ const DEFAULTS = {
   rateLimit: 60,
   rateWindowMs: 10 * 60 * 1000,
   rateRetryMs: 60 * 1000,
+  // Typography for the Thinking summary block (client-side presentation only).
+  summaryFontFamily: '',
+  summaryFontSize: 13,
+  summaryFontWeight: '400',
+  summaryFontStyle: 'normal',
+  summaryLineHeight: 21,
   // Disk cache location (empty string means memory only).
   cacheFile: '',
 };
@@ -152,6 +158,33 @@ export const Config = Schema.object({
     .step(1)
     .default(DEFAULTS.rateRetryMs)
     .description('How long a rate-limited row waits before retrying, in milliseconds. Default: 60000 (1 minute).')
+    .volatile(),
+  summaryFontFamily: Schema.string()
+    .max(200)
+    .default(DEFAULTS.summaryFontFamily)
+    .description('CSS font-family for the Thinking summary text, for example "Georgia, serif". Leave empty to inherit the UI font.')
+    .volatile(),
+  summaryFontSize: Schema.number()
+    .min(9)
+    .max(48)
+    .step(1)
+    .default(DEFAULTS.summaryFontSize)
+    .description('Font size in pixels for the Thinking summary text. Default: 13.')
+    .volatile(),
+  summaryFontWeight: Schema.union(['300', '400', '500', '600', '700', '800'])
+    .default(DEFAULTS.summaryFontWeight)
+    .description('Font weight for the Thinking summary text. Default: 400 (regular).')
+    .volatile(),
+  summaryFontStyle: Schema.union(['normal', 'italic'])
+    .default(DEFAULTS.summaryFontStyle)
+    .description('Font style for the Thinking summary text. Default: normal.')
+    .volatile(),
+  summaryLineHeight: Schema.number()
+    .min(12)
+    .max(72)
+    .step(1)
+    .default(DEFAULTS.summaryLineHeight)
+    .description('Line height in pixels for the Thinking summary text. Default: 21.')
     .volatile(),
   cacheFile: Schema.string()
     .default(DEFAULTS.cacheFile)
