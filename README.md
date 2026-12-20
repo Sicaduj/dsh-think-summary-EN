@@ -12,6 +12,38 @@ This is an English conversion of the MIT-licensed
 [Drifter-yh/dsh-think-summary](https://github.com/Drifter-yh/dsh-think-summary) plugin (upstream
 v0.3.0). It is a community project and is not affiliated with or maintained by DeepSeek AI.
 
+## Recent updates
+
+- **Editable Think Summary Settings.** Edit the live configuration from **Settings → Think
+  Summary** or **Plugins → dsh-think-summary-en → Configure**. The form validates as you type
+  and again in the host schema, writes only changed fields with **Save changes**, and offers
+  **Discard**. It shows loading, read-only, and unavailable states, and keeps your draft when a
+  concurrent save causes a conflict.
+- **Editable summary length and rate limiting.** `maxProgressChars` (default 240, range
+  40–4000) controls both the prompt and the returned text; saved changes apply to the next
+  summary without a restart, and a non-default cap gets its own cache key so previously
+  trimmed summaries are regenerated at the new length. `rateLimit`, `rateWindowMs`, and
+  `rateRetryMs` are editable and followed live by the browser's sliding-window limiter.
+- **Editable concurrency.** `maxConcurrentRequests` (default 3, range 1–64) caps simultaneous
+  browser summary requests, and `maxConcurrentCalls` (default 2, range 1–64) caps simultaneous
+  host model calls. Extra work waits in a first-in, first-out queue; saved changes apply live,
+  and the status endpoint reports both limits.
+- **Editable summary appearance.** Font family, size, weight, style, line height, and text
+  color apply only to the summary text and the collapsed fallback preview. The live preview
+  uses unsaved draft values, and **Discard** returns it to saved values. Saved styles are
+  applied inline to rendered rows and fallback previews and update mounted rows immediately;
+  the Thinking heading, status labels, and expanded raw reasoning keep Harness styling.
+- **English conversion and DeepSeek Flash defaults.** The prompt, parser, UI, and documentation
+  are English, and the default route is the official DeepSeek API (`deepseek-official` /
+  `deepseek-flash`). Progress summaries are cached on the host and in the browser, deduplicated
+  while in flight, and bounded by host call budgets and the client rate limit. See
+  [How it works](#how-it-works), [Cost and latency](#cost-and-latency), and
+  [Privacy and security](#privacy-and-security).
+
+Release status: the Settings page is recorded under 0.5.0 in [CHANGELOG.md](CHANGELOG.md);
+the editable summary length, rate limiting, concurrency, and appearance controls are listed
+under Unreleased there.
+
 ## The problem
 
 Harness renders the model's **raw** chain of thought. In a long task that means:
@@ -82,11 +114,17 @@ The page edits the live plugin configuration through DSH's shared configuration 
 - per-session and per-process call ceilings
 - summary typography: font family, font size, font weight, font style, line height, and text color
 
-Only changed fields are written when you choose **Save changes**. Changes are validated in the
-browser and again by the host schema, apply immediately without restarting the plugin, and are
-persisted in the profile's `cordis.patch.yml`. **Discard** restores the last accepted values.
-If another editor saves the same profile first, Save reports a conflict and keeps your draft;
-choose Discard to load the latest values before editing again.
+Only fields you have changed since editing began are sent when you choose **Save changes**.
+Invalid values show an inline error and disable Save. Accepted changes are validated again by
+the host schema, apply immediately without restarting the plugin, and are persisted in the
+profile's `cordis.patch.yml`. The page shows a loading message until the config form is ready.
+When the profile configuration is read-only, it says so and disables the fields and Save; when
+the config form is unavailable or the entry is not ready, it shows an unavailable message
+instead.
+
+**Discard** returns the form and the appearance preview to the last accepted values. If another
+editor saves the same profile first, Save reports a conflict and keeps your draft; choose
+**Discard** to load the latest values before editing again.
 
 ## Defaults and configuration
 
@@ -153,8 +191,10 @@ and the expanded raw reasoning keep Harness's own styling. Leave **Summary font 
 inherit the UI font, or enter a CSS family list such as `Georgia, 'Times New Roman', serif`.
 The **Summary appearance** card includes a live preview block that uses the current unsaved
 draft values, so font family, size, weight, style, line height, and color can be checked before
-saving. The color control combines a native picker, a hex text field, and **Use theme color** to
-return to inheriting the active theme's text color.
+saving; **Discard** returns the preview to the saved values. Saved values are applied as inline
+styles to rendered summary rows and to the collapsed fallback preview, and mounted rows update
+immediately when the saved settings change. The color control combines a native picker, a hex
+text field, and **Use theme color** to return to inheriting the active theme's text color.
 
 The host automatically selects the configured model's lowest reasoning effort. On
 `deepseek-official/deepseek-flash` that is `off`, which keeps the summary call cheap and fast.
@@ -183,12 +223,19 @@ browser                                              host process
   labels such as `Progress:`, keeps the first two sentences, preserves decimals and common
   abbreviations, and caps the result at `maxProgressChars` on a word boundary.
 - Summaries are keyed by a SHA-1 of the prompt version, the non-default progress character cap,
-  and the clamped reasoning text, so identical text is never billed twice, changing
-  `maxProgressChars` regenerates summaries at the new length, and stale Chinese summaries are
-  not reused. The cache survives restarts.
+  and the clamped reasoning text, so a repeated trace is served from the cache instead of a new
+  model call while its entry remains. The current `maxProgressChars` is read for every request;
+  a non-default value changes the key, so a summary trimmed at the default length is not reused
+  after you raise the cap. Stale Chinese summaries are not reused, and the disk cache survives
+  restarts.
+- The client caches summaries in memory and shares one in-flight request for identical text;
+  unmounting rows cancels the request only when no other row still needs it. A failed step is
+  not retried for ten minutes, and five consecutive request failures pause new requests for
+  one minute.
 - Runtime preferences are declared as volatile fields in the exported `Config` schema. The
-  Settings page edits them through DSH's `configForms` service, and the host reads the current
-  values on every request so saved changes apply without restarting the plugin.
+  Settings page edits them through DSH's `configForms` service; the host reads the current
+  values on every request and the browser follows the live settings snapshot, so saved changes
+  apply without restarting the plugin.
 - Any failure (no route, timeout, truncation, empty output) degrades to the original one-line
   excerpt. The plugin never makes the transcript worse than stock.
 
@@ -205,23 +252,27 @@ wave of calls.
 The client also rate-limits itself with a configurable **sliding window**, by default 60
 requests per 10 minutes (`rateLimit` and `rateWindowMs` above). When the window is full the
 row shows `Summary paused` and retries after `rateRetryMs` (default 60 seconds), recovering
-automatically once the window slides. Host-side `skipped` answers (budget exhausted or
+automatically once the window slides. Saved changes to the rate-limit settings are followed
+live by the browser. Host-side `skipped` answers (budget exhausted or
 disabled) suppress retries for ten minutes, so scrolling a row in and out does not re-hit the
 endpoint.
 
 Separately, the **Concurrency** settings cap how many summary requests can be in flight at once.
 The browser defaults to 3 (`maxConcurrentRequests`) and the host defaults to 2 model calls
-(`maxConcurrentCalls`). Additional requests or model calls wait in order, deduplicated by
-content hash, and both limits can be changed live in Settings.
+(`maxConcurrentCalls`). Additional requests or model calls wait in a first-in, first-out queue,
+and identical text is deduplicated by content hash before it uses a slot. Both limits can be
+changed live in Settings, and the host's `GET /dsh-think-summary/status` response reports the
+current values along with the progress cap and rate-limit settings.
 
 ## Privacy and security
 
-- Reasoning text is sent **only** to the provider you configure — by default the same official
-  DeepSeek API provider that serves the conversation.
+- Reasoning text is sent **only** to the provider you configure — by default the official
+  DeepSeek API route (`deepseek-official` / `deepseek-flash`).
 - Summaries are cached locally at `~/.dsh/storages/think-summary-en/cache.json`.
-- The HTTP endpoint (`/dsh-think-summary/*`) accepts loopback connections only, caps request
-  bodies at 512 KB, requires `POST` for summarizing, and runs at most `maxConcurrentCalls`
-  model calls at a time (default two).
+- The HTTP endpoint (`/dsh-think-summary/*`) accepts loopback connections only, consults
+  Harness's request rejection boundary when one is available, caps request bodies at 512 KB,
+  requires `POST` for summarizing, and runs at most `maxConcurrentCalls` model calls at a time
+  (default two).
 - No telemetry, no analytics, and no network calls other than the model request.
 
 ## Compatibility
