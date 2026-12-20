@@ -3,6 +3,7 @@
 [![CI](https://github.com/Sicaduj/dsh-think-summary-EN/actions/workflows/ci.yml/badge.svg)](https://github.com/Sicaduj/dsh-think-summary-EN/actions/workflows/ci.yml)
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![dsh](https://img.shields.io/badge/dsh-0.3.0--rc.2-4D6BFE)](https://github.com/deepseek-ai/deepseek-harness)
+[简体中文](README.zh-CN.md)
 
 An English-language [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) plugin
 that turns each reasoning step into **one or two plain English progress sentences**, so a long
