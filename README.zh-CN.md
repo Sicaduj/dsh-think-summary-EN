@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/Sicaduj/dsh-think-summary-EN/actions/workflows/ci.yml/badge.svg)](https://github.com/Sicaduj/dsh-think-summary-EN/actions/workflows/ci.yml)
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![dsh](https://img.shields.io/badge/dsh-0.3.0--rc.2-4D6BFE)](https://github.com/deepseek-ai/deepseek-harness)
+[![dsh](https://img.shields.io/badge/dsh-0.4.1--alpha.1-4D6BFE)](https://github.com/deepseek-ai/deepseek-harness)
 [English](README.md)
 
 一款面向 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 的英文插件，可将每个推理步骤转换为**一到两句简明易懂的英文进度说明**，让长时间的智能体运行过程也便于快速浏览。完整思维链仍只需点击一下即可查看。
@@ -17,7 +17,7 @@
 - **可编辑的摘要外观。** 字体族、字号、字重、字体样式、行高和文字颜色仅应用于摘要文本和折叠状态下的回退预览。实时预览使用尚未保存的草稿值，**Discard** 会将其恢复为已保存的值。保存后的样式会以内联方式应用于已渲染的行和回退预览，并立即更新已挂载的行；Thinking 标题、状态标签和展开后的原始推理仍保持 Harness 自身的样式。
 - **英文改写与 DeepSeek Flash 默认设置。** 提示词、解析器、界面和文档均使用英文，默认路由为官方 DeepSeek API（`deepseek-official` / `deepseek-flash`）。进度摘要会缓存在宿主端和浏览器端，对进行中的相同请求去重，并受宿主端调用预算和客户端速率限制约束。参见[工作原理](#工作原理)、[成本与延迟](#成本与延迟)和[隐私与安全](#隐私与安全)。
 
-发布状态：设置页记录在 [CHANGELOG.md](CHANGELOG.md) 的 0.5.0 下；可编辑的摘要长度、速率限制、并发和外观控件则列在该文件的 Unreleased 下。
+发布状态：当前版本为 0.6.0，详见 [CHANGELOG.md](CHANGELOG.md)。该版本更新了对 DeepSeek Harness `0.4.1-alpha.1` 的兼容性，并包含可编辑的设置页、摘要长度、速率限制、并发和外观控件。
 
 ## 问题所在
 
@@ -187,9 +187,10 @@ dsh plugin --profile <your-profile> add ./dsh-think-summary-EN
 
 ## 兼容性
 
-- 面向 `web` 和 `desktop` profile 上的 Harness `^0.3.0-rc.2`。该插件包可在干净的 `0.3.0-rc.2` web profile 中安装并启动，其客户端 bundle 由 Web 外壳提供。
-- **Think Summary** 设置分区和 Plugins 页面上的 **Configure** 表单已在 `0.3.0-rc.2` web profile 中实际验证：编辑、校验、保存、持久化到 profile 补丁，以及宿主状态的实时更新均正常工作。
-- 遵循 DSH 0.3 的 Chat Node 契约：推理行会通过槽位提供的 `useGroupAction` hook 注册到所在 Turn-process 的展开/折叠控制中；当槽位提供 `conversation.chat.message.images` 时，图片组会通过该槽位渲染；被中断的步骤会显示本地化的停止标记（回退为 `Stopped`）。
+- 面向 `web` 和 `desktop` profile 上的 Harness `^0.4.1-alpha.1`。该插件包可在 DeepSeek Harness `0.4.1-alpha.1` 中安装并启动，其客户端 bundle 由 Web 外壳提供。
+- 使用 DSH 0.4.1 的 **Think Summary** 设置分区和 Plugins 页面上的 **Configure** 表单，并通过共享的 `configForms` 服务完成编辑、校验、保存、持久化到 profile 补丁以及宿主状态实时更新，无需重启。
+- 遵循 DSH 0.4.1 的 Chat Node 契约：遮蔽后的 `assistant-step` 注册声明 `chat` locale 座位并遵循 `usePresentation` 的折叠回复策略；推理行通过 `useGroupAction` 注册到所在 Turn-process 的展开/折叠控制中；图片在 `renderSlot` 不可用时使用 `loadImage` 渲染；被中断的步骤会显示本地化的停止标记（回退为 `Stopped`）。
+- 宿主摘要路由通过 Cordis `ctx.effect` 注册，并使用 WebServer 的 `auth: 'required'`，因此插件重载时会先释放旧路由再重新注册。
 - 本插件会遮蔽内置的 `assistant-step` 渲染器。如果 Harness 的某个版本更改了节点契约，渲染可能失效；该渲染器外层包有错误边界，出错时会回退为纯文本。
 
 ## 局限

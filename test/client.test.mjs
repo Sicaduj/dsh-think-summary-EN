@@ -317,6 +317,7 @@ function loadClient({ fetchImpl, language = 'en-US', configForm = createFakeConf
   assert.equal(registered.options.name, 'conversation.chat.node');
   assert.equal(registered.options.key, 'assistant-step');
   assert.equal(registered.options.priority, -1);
+  assert.equal(registered.options.locale, 'chat');
   assert.equal(plugin.inject.includes('configForms'), true);
 
   function mount(slotProps) {
@@ -369,6 +370,7 @@ function stepProps({ status = 'done', blocks, groupPart = 'reasoning', t } = {})
 
 test('client source is English-only and registers its styles and slots', () => {
   assert.equal(/[\u3400-\u9fff]/u.test(SOURCE), false, 'client.js should not contain CJK characters');
+  assert.match(SOURCE, /@deepseek-ai\/dsh-client-ui-primitives\/client/);
   const client = loadClient();
   assert.equal(client.styleTags.length, 1);
   assert.equal(client.styleTags[0].dataset.plugin, 'dsh-think-summary-en');

@@ -6,6 +6,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-29
+
+DeepSeek Harness `0.4.1-alpha.1` compatibility release.
+
 ### Added
 
 - Editable **Maximum summary characters** setting (`maxProgressChars`, default 240, range
@@ -27,11 +31,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Save, and reverts to the saved values when Discard is chosen. Changes save through the
   volatile host Config and update rendered rows live.
 
+### Changed
+
+- Updated DSH compatibility declarations (`engines.dsh` and `dsh.compatibility.dsh`) to
+  `^0.4.1-alpha.1`, targeting DeepSeek Harness `0.4.1-alpha.1` on the `web` and `desktop`
+  profiles.
+- Aligned the Client plugin with the DSH 0.4.1 slot contracts: the shadowed `assistant-step`
+  registration declares the `chat` locale seat, follows the `usePresentation` folded-replies
+  policy for inline reasoning visibility, and imports Markdown primitives from the canonical
+  `@deepseek-ai/dsh-client-ui-primitives/client` subpath.
+- Host route registration now uses WebServer `auth: 'required'` admission and registers
+  through `ctx.effect`, so plugin reload or recomposition disposes the old route before the
+  same prefix registers again. Removed the retired `connection.requestRejection` fallback.
+- Updated `@deepseek-ai/schemastery` to `^3.21.1-alpha.1` to match the DSH 0.4.1 release line.
+- Assistant-step image blocks use a small `loadImage` fallback when the shadowed slot entry
+  does not expose `renderSlot`.
+
 ### Fixed
 
 - Saved summary appearance settings now render on Thinking summaries in chat. Rendered rows
   receive the same inline typography and color styles as the Settings preview instead of
   relying on root CSS variables that did not take effect in the conversation view.
+- Hot-reloaded Client bundles refresh their injected stylesheet, and the Settings form
+  subscription is disposed with the plugin lifetime.
+
+[0.6.0]: https://github.com/Sicaduj/dsh-think-summary-EN/releases/tag/v0.6.0
 
 ## [0.5.0] - 2026-12-17
 

@@ -62,10 +62,16 @@ function createApp({ config = {}, response, seedCache, llm: providedLlm, calls: 
       callback({
         llm: fake.llm,
         get: (name) => (name === 'llm' ? fake.llm : undefined),
+        effect(callbackEffect) {
+          return callbackEffect();
+        },
         webServer: {
           register(route) {
             routes.push(route);
-            return () => {};
+            return () => {
+              const index = routes.indexOf(route);
+              if (index !== -1) routes.splice(index, 1);
+            };
           },
         },
       });
@@ -77,6 +83,7 @@ function createApp({ config = {}, response, seedCache, llm: providedLlm, calls: 
     ...config,
   });
   assert.equal(routes.length, 1, 'expected exactly one route registration');
+  assert.equal(routes[0].auth, 'required', 'route should use the DSH 0.4.1 WebServer auth rule');
   return {
     handler: routes[0].handler,
     calls: fake.calls,
@@ -184,10 +191,49 @@ test('bundle configuration declares the English plugin, DeepSeek Flash route, an
 
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   assert.equal(pkg.name, 'dsh-think-summary-en');
-  assert.equal(pkg.version, '0.5.0');
+  assert.equal(pkg.version, '0.6.0');
   assert.match(pkg.repository.url, /Sicaduj\/dsh-think-summary-EN/);
+  assert.equal(pkg.engines.dsh, '^0.4.1-alpha.1');
+  assert.equal(pkg.dsh.compatibility.dsh, '^0.4.1-alpha.1');
   assert.equal(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-settings'), true);
-  assert.equal(typeof pkg.dependencies['@deepseek-ai/schemastery'], 'string');
+  assert.equal(pkg.dsh.client.external.includes('@deepseek-ai/dsh-client-ui-primitives/client'), true);
+  assert.equal(pkg.dependencies['@deepseek-ai/schemastery'], '^3.21.1-alpha.1');
+});
+
+test('host route registration is released through the Cordis effect lifecycle', () => {
+  const routes = [];
+  const disposers = [];
+  const llm = makeLlm().llm;
+  const ctx = {
+    llm,
+    get: (name) => (name === 'llm' ? llm : undefined),
+    inject: (_services, callback) => {
+      callback({
+        llm,
+        get: (name) => (name === 'llm' ? llm : undefined),
+        effect(callbackEffect) {
+          const dispose = callbackEffect();
+          disposers.push(dispose);
+          return dispose;
+        },
+        webServer: {
+          register(route) {
+            routes.push(route);
+            return () => {
+              const index = routes.indexOf(route);
+              if (index !== -1) routes.splice(index, 1);
+            };
+          },
+        },
+      });
+    },
+  };
+  apply(ctx, { cacheFile: '', minChars: 10 });
+  assert.equal(routes.length, 1);
+  assert.equal(disposers.length, 1);
+  assert.equal(typeof disposers[0], 'function');
+  disposers[0]();
+  assert.equal(routes.length, 0, 'the effect disposer should remove the registered route');
 });
 
 test('Config schema exposes the defaults as volatile fields and rejects invalid values', () => {

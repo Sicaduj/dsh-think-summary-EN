@@ -28,7 +28,9 @@ window.__ModuleLoader__.load({
     const h = React.createElement;
 
     let primitives = null;
-    try { primitives = require('@deepseek-ai/dsh-client-ui-primitives'); } catch { /* Fall back to plain text. */ }
+    try { primitives = require('@deepseek-ai/dsh-client-ui-primitives/client'); } catch {
+      try { primitives = require('@deepseek-ai/dsh-client-ui-primitives'); } catch { /* Fall back to plain text. */ }
+    }
     const MarkdownText = primitives && primitives.MarkdownText ? primitives.MarkdownText : null;
 
     const ROUTE = 'dsh-think-summary';
@@ -582,6 +584,9 @@ window.__ModuleLoader__.load({
 .ts-pending{opacity:.6;font-style:italic}
 .ts-error{opacity:.5;font-size:12px}
 .ts-raw{max-height:360px;overflow:auto;overscroll-behavior:contain}
+.ts-images{display:flex;flex-wrap:wrap;gap:8px;margin-top:4px}
+.ts-image{max-width:min(100%,320px);max-height:240px;border-radius:8px;object-fit:contain}
+.ts-image-failed{font-size:12px;opacity:.6}
 .ts-stopped{display:inline-block;margin-left:6px;font-size:12px;opacity:.55}
 .ts-hidden{display:none}
 .ts-settings{display:flex;flex-direction:column;gap:20px;min-width:0;padding:8px 0;color:var(--dsw-alias-label-primary,#d6d6d6);font-size:13px}
@@ -624,7 +629,12 @@ window.__ModuleLoader__.load({
     function ensureStyles() {
       const id = 'dsh-think-summary-en/style';
       if (typeof document === 'undefined') return;
-      if (document.querySelector(`style[data-plugin-css=${JSON.stringify(id)}]`) !== null) return;
+      const existing = document.querySelector(`style[data-plugin-css=${JSON.stringify(id)}]`);
+      if (existing !== null) {
+        // Refresh the sheet when the plugin client is hot-reloaded in place.
+        existing.textContent = CSS;
+        return;
+      }
       const tag = document.createElement('style');
       tag.dataset.plugin = 'dsh-think-summary-en';
       tag.dataset.pluginCss = id;
@@ -666,6 +676,29 @@ window.__ModuleLoader__.load({
       }, [t]);
       if (MarkdownText === null) return h('pre', { className: 'ts-raw' }, text);
       return h(MarkdownText, { text, streaming: running, variant: 'compact', labels });
+    }
+
+    /** Minimal image fallback when the shadowed assistant-step entry has no renderSlot. */
+    function MessageImage(props) {
+      const { attachment, loadImage } = props;
+      const initial = typeof loadImage === 'function' && typeof loadImage.peek === 'function'
+        ? loadImage.peek(attachment)
+        : undefined;
+      const [state, setState] = React.useState({ url: initial ?? null, failed: false });
+      React.useEffect(() => {
+        if (state.url !== null) return undefined;
+        if (typeof loadImage !== 'function') { setState({ url: null, failed: true }); return undefined; }
+        let alive = true;
+        Promise.resolve(loadImage(attachment)).then(
+          (url) => { if (alive) setState({ url: typeof url === 'string' ? url : null, failed: typeof url !== 'string' }); },
+          () => { if (alive) setState({ url: null, failed: true }); },
+        );
+        return () => { alive = false; };
+      }, [attachment, loadImage, state.url]);
+      if (state.url === null) {
+        return h('span', { className: 'ts-image-failed' }, state.failed ? 'Image unavailable' : 'Loading image…');
+      }
+      return h('img', { src: state.url, alt: '', className: 'ts-image' });
     }
 
     function SummaryRow(props) {
@@ -812,7 +845,8 @@ window.__ModuleLoader__.load({
      * ------------------------------------------------------------------ */
     function AssistantStep(props) {
       const {
-        node, groupPart, renderMessageImages, renderSlot, loadImage, useGroupAction, turnProcess, t,
+        node, groupPart, renderMessageImages, renderSlot, loadImage, useGroupAction, usePresentation,
+        turnProcess, t,
       } = props;
       const sessionId = props.thinkSummarySessionId;
       const data = (node && node.data) || {};
@@ -820,11 +854,16 @@ window.__ModuleLoader__.load({
       const running = data.status === 'running';
       const interrupted = data.status === 'interrupted';
       const Hidable = typeof useGroupAction === 'function' ? ProcessReasoning : LegacyProcessReasoning;
+      const keepReplies = typeof usePresentation === 'function'
+        ? usePresentation((policy) => policy !== null && typeof policy === 'object' && policy.foldedReplies === 'all')
+        : false;
 
       const reasoningHidden = turnProcess !== undefined && turnProcess !== null && turnProcess.foldable === true
-        && turnProcess.spec !== undefined && turnProcess.spec !== null
-        && turnProcess.spec.answerStep === data.step
-        && turnProcess.spec.inlineReasoning === true
+        && (keepReplies
+          ? groupPart !== 'reasoning'
+          : turnProcess.spec !== undefined && turnProcess.spec !== null
+            && turnProcess.spec.answerStep === data.step
+            && turnProcess.spec.inlineReasoning === true)
         && !turnProcess.open;
       const reveal = React.useCallback(() => {
         if (turnProcess && typeof turnProcess.setOpen === 'function') turnProcess.setOpen(true);
@@ -866,19 +905,28 @@ window.__ModuleLoader__.load({
           continue;
         }
 
-        if (block.kind === 'image' && (typeof renderSlot === 'function' || typeof renderMessageImages === 'function')) {
+        if (block.kind === 'image') {
           const start = i;
           const group = [block];
           while (i + 1 < blocks.length && blocks[i + 1] && blocks[i + 1].kind === 'image') {
             group.push(blocks[i + 1]);
             i += 1;
           }
-          try {
-            const images = group.map((item) => ({ attachment: item.attachment }));
-            out.push(h(React.Fragment, { key: start }, typeof renderSlot === 'function'
-              ? renderSlot('conversation.chat.message.images', { images, align: 'start', loadImage })
-              : renderMessageImages({ images, align: 'start' })));
-      } catch { /* Image failures must not break text rendering. */ }
+          const images = group.map((item) => ({ attachment: item.attachment }));
+          if (typeof renderSlot === 'function') {
+            try {
+              out.push(h(React.Fragment, { key: start }, renderSlot('conversation.chat.message.images', {
+                images, align: 'start', loadImage,
+              })));
+            } catch { /* Image failures must not break text rendering. */ }
+          } else if (typeof renderMessageImages === 'function') {
+            try {
+              out.push(h(React.Fragment, { key: start }, renderMessageImages({ images, align: 'start' })));
+            } catch { /* Image failures must not break text rendering. */ }
+          } else {
+            out.push(h('div', { key: start, className: 'ts-images' }, images.map((item, index) =>
+              h(MessageImage, { key: index, attachment: item.attachment, loadImage }))));
+          }
           continue;
         }
 
@@ -1347,6 +1395,9 @@ window.__ModuleLoader__.load({
           ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
             name: 'conversation.chat.node',
             key: 'assistant-step',
+            // Obtain the Chat locale seat (localized markdown chrome and the
+            // stopped marker) from DSH 0.4's slot renderer.
+            locale: 'chat',
             // The shipped renderer uses priority 0; a lower value shadows it.
             priority: -1,
             inject: (sessionId) => ({ thinkSummarySessionId: sessionId }),
@@ -1379,7 +1430,12 @@ window.__ModuleLoader__.load({
           };
           syncFromSnapshot();
           if (typeof configForm.subscribe === 'function') {
-            try { configForm.subscribe(syncFromSnapshot); } catch { /* Live sync is optional. */ }
+            try {
+              const unsubscribe = configForm.subscribe(syncFromSnapshot);
+              if (typeof unsubscribe === 'function' && typeof ctx.effect === 'function') {
+                ctx.effect(() => unsubscribe);
+              }
+            } catch { /* Live sync is optional. */ }
           }
         }
         try {

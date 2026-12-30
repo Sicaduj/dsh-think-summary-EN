@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/Sicaduj/dsh-think-summary-EN/actions/workflows/ci.yml/badge.svg)](https://github.com/Sicaduj/dsh-think-summary-EN/actions/workflows/ci.yml)
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![dsh](https://img.shields.io/badge/dsh-0.3.0--rc.2-4D6BFE)](https://github.com/deepseek-ai/deepseek-harness)
+[![dsh](https://img.shields.io/badge/dsh-0.4.1--alpha.1-4D6BFE)](https://github.com/deepseek-ai/deepseek-harness)
 [简体中文](README.zh-CN.md)
 
 An English-language [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) plugin
@@ -41,9 +41,9 @@ v0.3.0). It is a community project and is not affiliated with or maintained by D
   [How it works](#how-it-works), [Cost and latency](#cost-and-latency), and
   [Privacy and security](#privacy-and-security).
 
-Release status: the Settings page is recorded under 0.5.0 in [CHANGELOG.md](CHANGELOG.md);
-the editable summary length, rate limiting, concurrency, and appearance controls are listed
-under Unreleased there.
+Release status: 0.6.0 is current in [CHANGELOG.md](CHANGELOG.md). It updates the plugin for
+DeepSeek Harness `0.4.1-alpha.1` and includes the editable Settings page, summary length,
+rate limiting, concurrency, and appearance controls.
 
 ## The problem
 
@@ -278,15 +278,18 @@ current values along with the progress cap and rate-limit settings.
 
 ## Compatibility
 
-- Targets Harness `^0.3.0-rc.2` on the `web` and `desktop` profiles. The bundle installs and
-  boots on a clean `0.3.0-rc.2` web profile, and its client bundle is served by the web shell.
-- The **Think Summary** Settings section and the Plugins page **Configure** form were exercised
-  in a `0.3.0-rc.2` web profile: editing, validation, save, persistence to the profile patch,
-  and live host status updates all work.
-- Follows the DSH 0.3 Chat Node contract: reasoning rows register with the Turn-process
-  disclosure through the slot-provided `useGroupAction` hook, image groups render through the
-  `conversation.chat.message.images` slot when the slot supplies it, and interrupted steps show
-  the localized stopped marker (falling back to `Stopped`).
+- Targets Harness `^0.4.1-alpha.1` on the `web` and `desktop` profiles. The bundle installs and
+  boots on DeepSeek Harness `0.4.1-alpha.1`, and its client bundle is served by the web shell.
+- Uses the DSH 0.4.1 **Think Summary** Settings section and Plugins page **Configure** form
+  with the shared `configForms` service: editing, validation, save, persistence to the profile
+  patch, and live host status updates all work without a restart.
+- Follows the DSH 0.4.1 Chat Node contract: the shadowed `assistant-step` registration carries
+  the `chat` locale seat and follows `usePresentation` folded-reply policy; reasoning rows
+  register with the Turn-process disclosure through `useGroupAction`; images use
+  `loadImage` when `renderSlot` is unavailable; and interrupted steps show the localized
+  stopped marker (falling back to `Stopped`).
+- The host summary route registers through Cordis `ctx.effect` with WebServer
+  `auth: 'required'`, so plugin reload disposes the route cleanly before re-registering it.
 - The plugin shadows the shipped `assistant-step` renderer. A Harness release that changes the
   node contract can break rendering; the renderer is wrapped in an error boundary that falls
   back to plain text.

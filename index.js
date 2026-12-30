@@ -643,14 +643,6 @@ export function apply(ctx, config = {}) {
       try {
         if (!isLoopbackRequest(req)) { send(403, { error: 'loopback only' }); return; }
 
-        // Reuse DSH's auth boundary when available; webServer binds loopback only.
-        try {
-          if (typeof scoped.connection?.requestRejection === 'function') {
-            const rejection = scoped.connection.requestRejection(req);
-            if (rejection !== undefined) { send(rejection, { error: 'request rejected' }); return; }
-          }
-        } catch { /* No auth boundary available. */ }
-
         const url = new URL(req.url || '/', 'http://localhost');
         if (!url.pathname.startsWith(`${ROUTE}/`)) { send(404, { error: 'not found' }); return; }
         const method = decodeURIComponent(url.pathname.slice(ROUTE.length + 1));
@@ -684,11 +676,31 @@ export function apply(ctx, config = {}) {
       }
     };
 
-    try {
-      scoped.webServer.register({ kind: 'prefix', path: ROUTE, handler });
-      log(`route registered at ${ROUTE} (${option('provider')}/${option('model')})`);
-    } catch (error) {
-      log(`route registration failed: ${error && error.message ? error.message : String(error)}`);
+    const registerRoute = () => {
+      try {
+        // DSH 0.4 authenticates WebServer routes through the `auth` rule before
+        // invoking the handler. `required` matches the browser session cookie
+        // used by DSH's own `/api` transport and replaces the removed
+        // connection.requestRejection hook.
+        const dispose = scoped.webServer.register({
+          kind: 'prefix',
+          path: ROUTE,
+          auth: 'required',
+          handler,
+        });
+        log(`route registered at ${ROUTE} (${option('provider')}/${option('model')})`);
+        return dispose;
+      } catch (error) {
+        log(`route registration failed: ${error && error.message ? error.message : String(error)}`);
+        return undefined;
+      }
+    };
+    // Register through an effect so plugin reload/HMR disposes the route before
+    // the next apply registers the same prefix (0.4 rejects duplicates).
+    if (typeof scoped.effect === 'function') {
+      scoped.effect(() => registerRoute(), 'dsh-think-summary-en: summary route');
+    } else {
+      registerRoute();
     }
   });
 }
